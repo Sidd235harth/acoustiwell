@@ -1,0 +1,28 @@
+data/synthetic/
+data/synthetic_test/
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# Python and local tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Real recordings and labels may contain private site information
+data/raw/*
+!data/raw/.gitkeep
+data/labels/*
+!data/labels/.gitkeep
+results/history.csv
+
+# Local machine files
+.DS_Store
+Thumbs.db
