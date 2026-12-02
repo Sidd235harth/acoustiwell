@@ -1,0 +1,11 @@
+numpy
+scipy
+soundfile
+pyserial
+pytest
+pandas
+scikit-learn
+streamlit
+plotly
+
+[dev]

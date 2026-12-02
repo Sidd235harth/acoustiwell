@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: borewell-depth
+Version: 0.1.0
+Summary: Synthetic-first borewell depth estimation from splash echoes
+Requires-Python: >=3.11
+Requires-Dist: numpy
+Requires-Dist: scipy
+Requires-Dist: soundfile
+Requires-Dist: pyserial
+Requires-Dist: pytest
+Requires-Dist: pandas
+Requires-Dist: scikit-learn
+Requires-Dist: streamlit
+Requires-Dist: plotly
+Provides-Extra: dev

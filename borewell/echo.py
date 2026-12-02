@@ -6,6 +6,7 @@ import numpy as np
 
 from . import Event
 from .depth import speed_of_sound
+from .preprocess import preprocess
 
 @dataclass(frozen=True)
 class EchoConfig:
@@ -154,47 +155,207 @@ def _periodic_evidence(audio: np.ndarray, splash_i: int, delay_s: float, sr: int
     return excess, supported
 
 
-def validate_echo_events(x: np.ndarray, sr: int, events: list[Event], temp_c: float
-                         ) -> tuple[list[Event], bool]:
-    """Keep correlated, significant detector events after the supported minimum lag."""
+def _bandpass_envelope(audio: np.ndarray, sr: int, frame_ms: float = 2.0) -> tuple[np.ndarray, int]:
+    """Return 2 ms RMS envelope of bandpass-filtered audio and samples per frame."""
+    frame = max(4, int(frame_ms * sr / 1000))
+    if audio.size < max(16, frame):
+        return np.empty(0, dtype=np.float32), frame
+    filtered = preprocess(audio, sr, (100, min(7000, sr * 0.45)))
+    usable = (filtered.size // frame) * frame
+    if usable == 0:
+        return np.empty(0, dtype=np.float32), frame
+    env = np.sqrt(np.mean(filtered[:usable].reshape(-1, frame) ** 2, axis=1))
+    return env.astype(np.float32), frame
+
+
+def _envelope_match(
+    env: np.ndarray,
+    frame: int,
+    sr: int,
+    splash_t_s: float,
+    event_t_s: float,
+    win_s: float = 0.04,
+) -> tuple[float, float]:
+    """Compare splash and candidate energy envelopes (invariant to waveform phase)."""
+    if env.size == 0:
+        return 0.0, 0.0
+    frame_ms = 1000.0 * frame / sr
+    sp_f = int(round(splash_t_s * sr / frame))
+    ev_f = int(round(event_t_s * sr / frame))
+    win = max(4, int(win_s * sr / frame))
+    pre = max(1, int(0.006 * sr / frame))
+    if sp_f - pre < 0 or sp_f - pre + win > env.size:
+        return 0.0, 0.0
+    template = env[sp_f - pre : sp_f - pre + win]
+    template = template - float(np.mean(template))
+    tnorm = float(np.linalg.norm(template))
+    if tnorm <= ECHO_CONFIG.norm_epsilon:
+        return 0.0, 0.0
+
+    def corr_at(center_f: int) -> float:
+        best = 0.0
+        for shift in range(-3, 4):
+            start = center_f - pre + shift
+            if start < 0 or start + win > env.size:
+                continue
+            seg = env[start : start + win]
+            seg = seg - float(np.mean(seg))
+            denom = float(np.linalg.norm(seg)) * tnorm
+            if denom > ECHO_CONFIG.norm_epsilon:
+                best = max(best, float(np.dot(template, seg) / denom))
+        return best
+
+    center = corr_at(ev_f)
+    sides = [corr_at(ev_f + int(round(ms / frame_ms))) for ms in (-40, -24, 24, 40)]
+    return center, max(0.0, center - float(np.median(sides)))
+
+
+def validate_echo_events_with_diagnostics(
+    x: np.ndarray,
+    sr: int,
+    events: list[Event],
+    temp_c: float,
+) -> tuple[list[Event], bool, list[dict]]:
+    """Validate candidate echoes and return per-candidate evaluation diagnostics."""
     splashes = [event for event in events if event.type == "splash"]
-    if not splashes:
-        return [], len(events) > ECHO_CONFIG.max_candidate_events
+    excessive = len(events) > ECHO_CONFIG.max_candidate_events
+    if not splashes or excessive:
+        reason = "no_splash_detected" if not splashes else f"too_many_candidate_events (>{ECHO_CONFIG.max_candidate_events})"
+        diag = [
+            {
+                "t_s": round(float(ev.t_s), 6),
+                "type": ev.type,
+                "strength": round(float(ev.strength), 4),
+                "delay_s": None,
+                "accepted": False,
+                "rejection_reasons": [reason],
+            }
+            for ev in events
+            if ev.type == "echo"
+        ]
+        return [], excessive, diag
+
     audio = np.asarray(x, dtype=float).reshape(-1)
     splash = splashes[0]
-    excessive = len(events) > ECHO_CONFIG.max_candidate_events
-    if excessive:
-        return [], True
     splash_i = int(round(splash.t_s * sr))
     template, offset = _splash_template(audio, splash_i, sr)
-    min_delay = 2 * ECHO_CONFIG.min_depth_m / speed_of_sound(temp_c)
-    accepted = []
-    weak = []
+    env, env_frame = _bandpass_envelope(audio, sr)
+    c_sound = speed_of_sound(temp_c)
+    min_delay = 2 * ECHO_CONFIG.min_depth_m / c_sound
+    max_delay = 2 * ECHO_CONFIG.max_depth_m / c_sound
+    accepted: list[Event] = []
+    weak: list[Event] = []
+    diag_rows: list[dict] = []
+
     for event in events:
-        delay = event.t_s - splash.t_s
-        if event.type != "echo" or delay < min_delay:
+        if event.type != "echo":
             continue
+        delay = event.t_s - splash.t_s
+        if delay < min_delay:
+            diag_rows.append(
+                {
+                    "t_s": round(float(event.t_s), 6),
+                    "type": "echo",
+                    "strength": round(float(event.strength), 4),
+                    "delay_s": round(float(delay), 6),
+                    "correlation": 0.0,
+                    "contrast": 0.0,
+                    "env_correlation": 0.0,
+                    "env_contrast": 0.0,
+                    "periodic_excess": 0.0,
+                    "periodic_supported": False,
+                    "accepted": False,
+                    "rejection_reasons": [f"delay_below_min (< {min_delay:.3f}s / {ECHO_CONFIG.min_depth_m:.0f}m)"],
+                }
+            )
+            continue
+
         event_i = int(round(event.t_s * sr))
         correlation = _candidate_correlation(audio, template, offset, splash_i, event_i, sr)
         contrast = _candidate_contrast(audio, template, offset, event_i, sr)
-        _, periodic = _periodic_evidence(audio, splash_i, delay, sr)
-        ordinary_match = (correlation >= ECHO_CONFIG.min_echo_correlation and
-                          contrast >= ECHO_CONFIG.minimum_contrast)
-        repeated_match = (correlation >= ECHO_CONFIG.weak_correlation and
-                          contrast >= ECHO_CONFIG.weak_contrast and
-                          periodic >= ECHO_CONFIG.min_periodic_correlation)
-        if (correlation >= ECHO_CONFIG.spacing_correlation and
-                contrast > ECHO_CONFIG.spacing_contrast):
-            weak.append(Event("echo", event.t_s, correlation))
-        if ordinary_match or repeated_match:
-            accepted.append(Event("echo", event.t_s, correlation))
+        env_corr, env_contrast = _envelope_match(env, env_frame, sr, splash.t_s, event.t_s)
+        periodic_excess, periodic = _periodic_evidence(audio, splash_i, delay, sr)
+
+        ordinary_match = (
+            correlation >= ECHO_CONFIG.min_echo_correlation
+            and contrast >= ECHO_CONFIG.minimum_contrast
+        )
+        repeated_match = (
+            correlation >= ECHO_CONFIG.weak_correlation
+            and contrast >= ECHO_CONFIG.weak_contrast
+            and periodic >= ECHO_CONFIG.min_periodic_correlation
+        )
+        env_periodic_match = (
+            delay <= max_delay
+            and periodic
+            and env_corr >= 0.70
+            and env_contrast >= 0.15
+        )
+        spacing_eligible = (
+            correlation >= ECHO_CONFIG.spacing_correlation
+            and contrast > ECHO_CONFIG.spacing_contrast
+        ) or (env_corr >= 0.70 and env_contrast >= 0.15)
+        if spacing_eligible:
+            weak.append(Event("echo", event.t_s, max(correlation, env_corr)))
+
+        is_accepted = bool(ordinary_match or repeated_match or env_periodic_match)
+        reasons: list[str] = []
+        if is_accepted:
+            strength = correlation if (ordinary_match or repeated_match) else env_corr
+            accepted.append(Event("echo", event.t_s, strength))
+        else:
+            if correlation < ECHO_CONFIG.min_echo_correlation:
+                reasons.append(f"low_waveform_corr ({correlation:.2f} < {ECHO_CONFIG.min_echo_correlation:.2f})")
+            if contrast < ECHO_CONFIG.minimum_contrast:
+                reasons.append(f"low_contrast ({contrast:.2f} < {ECHO_CONFIG.minimum_contrast:.2f})")
+            if not periodic:
+                reasons.append("no_periodic_echo_support")
+            elif env_corr < 0.70 or env_contrast < 0.15:
+                reasons.append(f"low_envelope_match (corr={env_corr:.2f}, contrast={env_contrast:.2f})")
+
+        diag_rows.append(
+            {
+                "t_s": round(float(event.t_s), 6),
+                "type": "echo",
+                "strength": round(float(event.strength), 4),
+                "delay_s": round(float(delay), 6),
+                "correlation": round(float(correlation), 4),
+                "contrast": round(float(contrast), 4),
+                "env_correlation": round(float(env_corr), 4),
+                "env_contrast": round(float(env_contrast), 4),
+                "periodic_excess": round(float(periodic_excess), 4),
+                "periodic_supported": bool(periodic),
+                "accepted": is_accepted,
+                "rejection_reasons": reasons,
+            }
+        )
+
     if len(weak) >= ECHO_CONFIG.minimum_spacing_events:
-        gaps = np.diff([event.t_s for event in weak])
+        gaps = np.diff([splash.t_s, *(event.t_s for event in weak)])
         median_gap = float(np.median(gaps))
-        tolerance = max(ECHO_CONFIG.spacing_tolerance_s,
-                        ECHO_CONFIG.spacing_tolerance_fraction * median_gap)
-        if median_gap > 0 and np.max(np.abs(gaps - median_gap)) <= tolerance:
+        tolerance = max(
+            ECHO_CONFIG.spacing_tolerance_s,
+            ECHO_CONFIG.spacing_tolerance_fraction * median_gap,
+        )
+        if 0 < median_gap <= max_delay and np.max(np.abs(gaps - median_gap)) <= tolerance:
             accepted = weak
+            weak_times = {round(float(ev.t_s), 6) for ev in weak}
+            for row in diag_rows:
+                if row["t_s"] in weak_times:
+                    row["accepted"] = True
+                    row["rejection_reasons"] = []
+                else:
+                    row["accepted"] = False
+                    if "not_in_periodic_spacing_train" not in row["rejection_reasons"]:
+                        row["rejection_reasons"].append("not_in_periodic_spacing_train")
+
+    return accepted, excessive, diag_rows
+
+
+def validate_echo_events(x: np.ndarray, sr: int, events: list[Event], temp_c: float
+                         ) -> tuple[list[Event], bool]:
+    """Keep correlated, significant detector events after the supported minimum lag."""
+    accepted, excessive, _ = validate_echo_events_with_diagnostics(x, sr, events, temp_c)
     return accepted, excessive
 
 

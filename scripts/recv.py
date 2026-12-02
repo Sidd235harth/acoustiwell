@@ -10,56 +10,29 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
-import time
 from pathlib import Path
+import sys
+import time
 
 import numpy as np
 import serial
-import soundfile as sf
 from serial.tools import list_ports
+import soundfile as sf
 
-SR = 16000
-HDR = b"\xa5\x5a"
-T_AUDIO, T_TEMP = 0, 1
-MAX_PAYLOAD = 4096
-NOISE = ("quiet", "traffic", "pump", "crowd", "other")
-DEFAULT_SKIP_S = 0.5   # discard stale buffered audio at the start of each recording
-
-
-class PacketParser:
-    """Incremental parser with resync on the 0xA5 0x5A header."""
-
-    def __init__(self) -> None:
-        self.buf = bytearray()
-
-    @staticmethod
-    def _valid(ptype: int, n: int) -> bool:
-        if ptype == T_AUDIO:
-            return 0 < n <= MAX_PAYLOAD and n % 2 == 0
-        return ptype == T_TEMP and n == 4
-
-    def feed(self, data: bytes) -> list[tuple[int, bytes]]:
-        self.buf.extend(data)
-        out: list[tuple[int, bytes]] = []
-        while True:
-            i = self.buf.find(HDR)
-            if i < 0:
-                del self.buf[:-1]          # keep a possible lone 0xA5
-                break
-            if i > 0:
-                del self.buf[:i]
-            if len(self.buf) < 5:
-                break
-            ptype, n = self.buf[2], self.buf[3] | (self.buf[4] << 8)
-            if not self._valid(ptype, n):
-                del self.buf[:1]           # false header, resync
-                continue
-            if len(self.buf) < 5 + n:
-                break
-            out.append((ptype, bytes(self.buf[5:5 + n])))
-            del self.buf[:5 + n]
-        return out
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from borewell.live_serial import (  # noqa: E402
+    DEFAULT_BAUD,
+    DEFAULT_SKIP_S,
+    HDR,
+    MAX_PAYLOAD,
+    NOISE_CONDITIONS as NOISE,
+    PacketParser,
+    SR,
+    T_AUDIO,
+    T_TEMP,
+    level_stats,
+    next_recording_id as next_id,
+)
 
 
 def record(ser: serial.Serial, seconds: float, skip_s: float = DEFAULT_SKIP_S
@@ -88,12 +61,6 @@ def record(ser: serial.Serial, seconds: float, skip_s: float = DEFAULT_SKIP_S
     return audio, temp, time.monotonic() - t0
 
 
-def level_stats(audio: np.ndarray) -> tuple[float, int]:
-    x = audio.astype(np.float64) / 32768.0
-    rms = float(np.sqrt(np.mean(x ** 2)))
-    return 20 * np.log10(max(rms, 1e-9)), int(np.max(np.abs(audio.astype(np.int32))))
-
-
 def report(audio: np.ndarray, temp: float | None, elapsed: float, expected_s: float) -> None:
     """expected_s = seconds of audio captured on the wire (window + skipped head)."""
     db, peak = level_stats(audio)
@@ -105,12 +72,6 @@ def report(audio: np.ndarray, temp: float | None, elapsed: float, expected_s: fl
         print("WARNING: wall time too long, samples were probably dropped")
     if temp is None:
         print("WARNING: no temperature packet received")
-
-
-def next_id(out: Path) -> str:
-    nums = [int(m.group(1)) for p in out.glob("rec_*.wav")
-            if (m := re.fullmatch(r"rec_(\d+)\.wav", p.name))]
-    return f"rec_{max(nums, default=0) + 1:04d}"
 
 
 def ask_depth() -> float | None | str:
@@ -143,7 +104,7 @@ def save(out: Path, audio: np.ndarray, meta: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port")
-    ap.add_argument("--baud", type=int, default=921600)
+    ap.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     ap.add_argument("--out", default="data/raw")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--skip", type=float, default=DEFAULT_SKIP_S,
