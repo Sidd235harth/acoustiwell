@@ -10,6 +10,7 @@ import numpy as np
 from . import Event
 from .confidence import score
 from .depth import depth_from_delay, speed_of_sound
+from .detect_ml import detect_events_with_info as ml_detect_with_info
 from .detect_threshold import detect_events_with_info as threshold_detect_with_info
 from .echo import (
     ECHO_CONFIG,
@@ -18,6 +19,8 @@ from .echo import (
     validate_echo_events_with_diagnostics,
 )
 from .io import load_meta, load_wav
+
+DEFAULT_MODEL_PATH = Path(__file__).resolve().parents[1] / "models" / "rf_detector.joblib"
 
 
 def _used_echoes_for_delay(
@@ -62,8 +65,8 @@ def _build_failure_reason(
         return "No signal events crossed the adaptive detection threshold."
     if excessive:
         return (
-            f"Too many transient peaks ({len(events)} > {ECHO_CONFIG.max_candidate_events}); "
-            "recording classified as low SNR."
+            f"Too many transient peaks ({len(events)} in recording); "
+            "signal resembles continuous speech/chatter or heavy noise rather than a clean drop."
         )
     if not candidate_diag:
         return "Splash was detected, but no candidate echo peaks crossed the adaptive threshold afterward."
@@ -87,17 +90,21 @@ def analyze_detailed(
     meta: dict,
     detector: str = "threshold",
     default_id: str = "upload",
+    model_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Analyze audio and return contract result, waveform events used, and diagnostics."""
-    if detector != "threshold":
-        raise NotImplementedError("Phase A supports the threshold detector; ML integration is pending")
+    if detector not in {"threshold", "ml"}:
+        raise ValueError(f"Unsupported detector {detector!r}; expected 'threshold' or 'ml'")
 
     signal_arr = np.asarray(audio, dtype=np.float32)
     if signal_arr.ndim == 2:
         signal_arr = signal_arr.mean(axis=1)
     signal_arr = np.clip(signal_arr.reshape(-1), -1.0, 1.0)
 
-    events, detect_info = threshold_detect_with_info(signal_arr, sr)
+    if detector == "threshold":
+        events, detect_info = threshold_detect_with_info(signal_arr, sr)
+    else:
+        events, detect_info = ml_detect_with_info(signal_arr, sr, model_path or DEFAULT_MODEL_PATH)
     raw_temp_c = meta.get("temp_c")
     no_temp = raw_temp_c is None
     temp_c = 20.0 if no_temp else float(raw_temp_c)
@@ -105,8 +112,16 @@ def analyze_detailed(
     min_delay = 2 * ECHO_CONFIG.min_depth_m / c_mps
     max_delay = 2 * ECHO_CONFIG.max_depth_m / c_mps
 
-    splashes = [event for event in events if event.type == "splash"]
-    validated, excessive, echo_diag = validate_echo_events_with_diagnostics(signal_arr, sr, events, temp_c)
+    total_cand_count = len(detect_info.get("raw_candidates", []))
+    duration_s = max(1.0, signal_arr.size / sr) if sr > 0 else 10.0
+    max_total_allowed = max(14, int(round(6.0 * duration_s)))
+    total_excessive = total_cand_count > max_total_allowed
+
+    splashes = [] if total_excessive else [event for event in events if event.type == "splash"]
+    if total_excessive:
+        validated, excessive, echo_diag = [], True, []
+    else:
+        validated, excessive, echo_diag = validate_echo_events_with_diagnostics(signal_arr, sr, events, temp_c)
     candidate_events = splashes[:1] + validated
     delay, raw_echo_count, quality, coarse_timing, periodic_quality = estimate_delay_with_status(
         signal_arr, sr, candidate_events, temp_c
@@ -136,7 +151,14 @@ def analyze_detailed(
             flags.append("no_echo")
         coarse_timing = False
         failure_reason: str | None = _build_failure_reason(
-            events, excessive, echo_diag, delay, raw_echo_count, min_delay, max_delay, c_mps
+            events,
+            excessive,
+            echo_diag,
+            delay,
+            raw_echo_count,
+            min_delay,
+            max_delay,
+            c_mps,
         )
     else:
         used_echoes, unaligned = _used_echoes_for_delay(splashes[0], validated, delay, quality)
@@ -272,9 +294,12 @@ def analyze_signal(
     meta: dict,
     detector: str = "threshold",
     default_id: str = "upload",
+    model_path: str | Path | None = None,
 ) -> dict:
     """Analyze an in-memory audio array and return the contract-v1 Result dictionary."""
-    return analyze_detailed(audio, sr, meta, detector=detector, default_id=default_id)["result"]
+    return analyze_detailed(
+        audio, sr, meta, detector=detector, default_id=default_id, model_path=model_path
+    )["result"]
 
 
 def analyze(wav_path, meta_path, detector="threshold") -> dict:
@@ -288,14 +313,16 @@ def main() -> None:
     parser.add_argument("wav")
     parser.add_argument("meta_json")
     parser.add_argument("--detector", default="threshold", choices=("threshold", "ml"))
+    parser.add_argument("--model", default=str(DEFAULT_MODEL_PATH), help="Path to trained ML model bundle")
     parser.add_argument("--diagnostics", action="store_true", help="Include events and diagnostic details")
     args = parser.parse_args()
+    audio, sr = load_wav(args.wav)
+    meta = load_meta(args.meta_json)
+    model_arg = args.model if args.detector == "ml" else None
     if args.diagnostics:
-        audio, sr = load_wav(args.wav)
-        meta = load_meta(args.meta_json)
-        print(json.dumps(analyze_detailed(audio, sr, meta, args.detector, Path(args.wav).stem), indent=2))
+        print(json.dumps(analyze_detailed(audio, sr, meta, args.detector, Path(args.wav).stem, model_arg), indent=2))
     else:
-        print(json.dumps(analyze(args.wav, args.meta_json, args.detector), indent=2))
+        print(json.dumps(analyze_signal(audio, sr, meta, args.detector, Path(args.wav).stem, model_arg), indent=2))
 
 
 if __name__ == "__main__":

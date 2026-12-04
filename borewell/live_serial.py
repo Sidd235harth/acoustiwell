@@ -80,6 +80,7 @@ class LiveSnapshot:
     error: str | None
     reconnecting: bool = False
     transport: str = "serial"
+    capture_manual: bool = False
 
 
 def list_serial_ports() -> list[tuple[str, str]]:
@@ -184,6 +185,8 @@ class BasePacketStream:
         self._capture_chunks: list[np.ndarray] = []
         self._capture_target = 0
         self._capture_got = 0
+        self._capture_manual = False
+        self._capture_max_samples = 0
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -206,31 +209,56 @@ class BasePacketStream:
     def __exit__(self, *_args: object) -> None:
         self.close()
 
-    def start_capture(self, duration_s: float = 10.0) -> None:
-        """Begin capturing a fresh fixed-duration clip from incoming packets."""
-        if duration_s <= 0:
+    def start_capture(self, duration_s: float | None = None, max_manual_s: float = 300.0) -> None:
+        """Begin capturing incoming packets (open-ended when duration_s is None)."""
+        if duration_s is not None and duration_s <= 0:
             raise ValueError("duration_s must be positive")
         with self._lock:
             self._capture_chunks = []
-            self._capture_target = int(round(duration_s * SR))
             self._capture_got = 0
+            if duration_s is None:
+                self._capture_manual = True
+                self._capture_target = 0
+                self._capture_max_samples = max(SR, int(round(max_manual_s * SR)))
+            else:
+                self._capture_manual = False
+                self._capture_target = int(round(duration_s * SR))
+                self._capture_max_samples = self._capture_target
 
     def cancel_capture(self) -> None:
-        """Abort any active fixed-duration capture."""
+        """Abort any active fixed-duration or manual capture."""
         with self._lock:
             self._capture_chunks = []
             self._capture_target = 0
             self._capture_got = 0
+            self._capture_manual = False
+            self._capture_max_samples = 0
+
+    def stop_capture(self) -> np.ndarray:
+        """Stop an active manual/fixed capture and return all collected int16 samples."""
+        with self._lock:
+            audio = (
+                np.concatenate(self._capture_chunks).astype(np.int16)
+                if self._capture_chunks
+                else np.empty(0, dtype=np.int16)
+            )
+            self._capture_chunks = []
+            self._capture_target = 0
+            self._capture_got = 0
+            self._capture_manual = False
+            self._capture_max_samples = 0
+            return audio
 
     def take_capture(self) -> np.ndarray | None:
-        """Return captured int16 audio once the target sample count is reached, else None."""
+        """Return captured int16 audio once a fixed-duration target is reached, else None."""
         with self._lock:
-            if self._capture_target <= 0 or self._capture_got < self._capture_target:
+            if self._capture_manual or self._capture_target <= 0 or self._capture_got < self._capture_target:
                 return None
             audio = np.concatenate(self._capture_chunks)[: self._capture_target].astype(np.int16)
             self._capture_chunks = []
             self._capture_target = 0
             self._capture_got = 0
+            self._capture_max_samples = 0
             return audio
 
     def snapshot_last(self, duration_s: float = 10.0) -> np.ndarray | None:
@@ -287,12 +315,13 @@ class BasePacketStream:
                 total_samples=self._total_samples,
                 sample_rate_hz=rate,
                 preview_audio=(preview_i16.astype(np.float32) / 32768.0),
-                capture_active=self._capture_target > 0,
+                capture_active=self._capture_manual or self._capture_target > 0,
                 capture_progress_s=self._capture_got / SR,
-                capture_target_s=self._capture_target / SR,
+                capture_target_s=0.0 if self._capture_manual else self._capture_target / SR,
                 error=self._error,
                 reconnecting=self._reconnecting,
                 transport=self.transport,
+                capture_manual=self._capture_manual,
             )
 
     def _feed_bytes(self, data: bytes, now: float) -> None:
@@ -323,8 +352,8 @@ class BasePacketStream:
             while self._buffered_samples - self._chunks[0].size >= self._max_samples:
                 removed = self._chunks.popleft()
                 self._buffered_samples -= removed.size
-            if self._capture_target > 0 and self._capture_got < self._capture_target:
-                need = self._capture_target - self._capture_got
+            if (self._capture_manual or self._capture_target > 0) and self._capture_got < self._capture_max_samples:
+                need = self._capture_max_samples - self._capture_got
                 piece = samples[:need]
                 self._capture_chunks.append(piece)
                 self._capture_got += piece.size

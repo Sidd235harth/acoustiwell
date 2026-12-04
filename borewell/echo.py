@@ -218,9 +218,18 @@ def validate_echo_events_with_diagnostics(
 ) -> tuple[list[Event], bool, list[dict]]:
     """Validate candidate echoes and return per-candidate evaluation diagnostics."""
     splashes = [event for event in events if event.type == "splash"]
-    excessive = len(events) > ECHO_CONFIG.max_candidate_events
+    duration_s = max(1.0, len(x) / sr) if sr > 0 else 10.0
+    max_allowed = min(
+        ECHO_CONFIG.max_candidate_events,
+        max(12, int(round(ECHO_CONFIG.max_candidate_events * duration_s / 10.0))),
+    )
+    excessive = len(events) > max_allowed
     if not splashes or excessive:
-        reason = "no_splash_detected" if not splashes else f"too_many_candidate_events (>{ECHO_CONFIG.max_candidate_events})"
+        reason = (
+            "no_splash_detected"
+            if not splashes
+            else f"too_many_candidate_events ({len(events)} > {max_allowed})"
+        )
         diag = [
             {
                 "t_s": round(float(ev.t_s), 6),
@@ -276,12 +285,19 @@ def validate_echo_events_with_diagnostics(
         env_corr, env_contrast = _envelope_match(env, env_frame, sr, splash.t_s, event.t_s)
         periodic_excess, periodic = _periodic_evidence(audio, splash_i, delay, sr)
 
+        in_range_or_clear_copy = delay <= max_delay or (
+            correlation >= 0.75 and contrast >= 0.15 and env_corr >= 0.75
+        )
         ordinary_match = (
             correlation >= ECHO_CONFIG.min_echo_correlation
             and contrast >= ECHO_CONFIG.minimum_contrast
+            and env_corr >= 0.55
+            and (periodic or event.strength <= 0.80)
+            and in_range_or_clear_copy
         )
         repeated_match = (
-            correlation >= ECHO_CONFIG.weak_correlation
+            delay <= max_delay
+            and correlation >= ECHO_CONFIG.weak_correlation
             and contrast >= ECHO_CONFIG.weak_contrast
             and periodic >= ECHO_CONFIG.min_periodic_correlation
         )
@@ -291,10 +307,14 @@ def validate_echo_events_with_diagnostics(
             and env_corr >= 0.70
             and env_contrast >= 0.15
         )
-        spacing_eligible = (
-            correlation >= ECHO_CONFIG.spacing_correlation
-            and contrast > ECHO_CONFIG.spacing_contrast
-        ) or (env_corr >= 0.70 and env_contrast >= 0.15)
+        spacing_eligible = delay <= max_delay and (
+            (
+                correlation >= ECHO_CONFIG.spacing_correlation
+                and contrast > ECHO_CONFIG.spacing_contrast
+                and env_corr >= 0.55
+            )
+            or (env_corr >= 0.70 and env_contrast >= 0.15)
+        )
         if spacing_eligible:
             weak.append(Event("echo", event.t_s, max(correlation, env_corr)))
 
@@ -308,9 +328,13 @@ def validate_echo_events_with_diagnostics(
                 reasons.append(f"low_waveform_corr ({correlation:.2f} < {ECHO_CONFIG.min_echo_correlation:.2f})")
             if contrast < ECHO_CONFIG.minimum_contrast:
                 reasons.append(f"low_contrast ({contrast:.2f} < {ECHO_CONFIG.minimum_contrast:.2f})")
+            if not periodic and event.strength > 0.80:
+                reasons.append(f"unattenuated_non_echo_peak (strength={event.strength:.2f} > 0.80)")
+            if not in_range_or_clear_copy:
+                reasons.append(f"delay_above_max (> {max_delay:.3f}s / {ECHO_CONFIG.max_depth_m:.0f}m)")
             if not periodic:
                 reasons.append("no_periodic_echo_support")
-            elif env_corr < 0.70 or env_contrast < 0.15:
+            if env_corr < 0.55 or (periodic and env_contrast < 0.15):
                 reasons.append(f"low_envelope_match (corr={env_corr:.2f}, contrast={env_contrast:.2f})")
 
         diag_rows.append(

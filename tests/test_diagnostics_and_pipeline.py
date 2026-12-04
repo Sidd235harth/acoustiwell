@@ -95,29 +95,73 @@ def test_pre_splash_bump_diagnostics_mark_rejected():
     assert out["result"]["depth_m"] is not None
 
 
-def test_streamlit_shows_failure_reason_on_no_echo_recording(monkeypatch, tmp_path: Path):
+def _app_render_no_echo_case() -> None:
     import app.streamlit_app as app_mod
+    from borewell.synthetic import make_recording_full
 
-    sr = 16000
-    audio, meta, _ = make_recording_full(35.0, 25.0, snr_db=30.0, noise="white", sr=sr, seed=99, no_echo=True)
-    import soundfile as sf
-    import json
+    audio, meta, _ = make_recording_full(35.0, 25.0, 30.0, "white", sr=16000, seed=99, no_echo=True)
+    payload = app_mod._build_analysis_payload(audio, 16000, meta, default_id="no_echo_test")
+    app_mod.render_analysis_result(payload)
 
-    wav_path = tmp_path / "rec_0001.wav"
-    meta_path = tmp_path / "rec_0001.json"
-    sf.write(wav_path, audio, sr, subtype="PCM_16")
-    meta_path.write_text(json.dumps(meta), encoding="utf-8")
 
-    monkeypatch.setattr(
-        app_mod,
-        "list_project_recordings",
-        lambda: [("raw/rec_0001", wav_path, meta_path)],
-    )
-    app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
-    at = AppTest.from_file(str(app_path), default_timeout=15)
+def test_streamlit_shows_failure_reason_on_no_echo_recording():
+    at = AppTest.from_function(_app_render_no_echo_case, default_timeout=15)
     at.run()
-    mode = next(r for r in at.radio if r.label == "Input source")
-    mode.set_value("Project data").run()
     assert not at.exception
     info_texts = [el.value for el in at.info]
     assert any("Why no estimate was produced:" in text for text in info_texts)
+
+
+def test_short_clip_speech_chatter_with_unperiodic_bursts_rejected():
+    sr = 16000
+    rng = np.random.default_rng(42)
+    audio = (0.002 * rng.standard_normal(4 * sr)).astype(np.float32)
+    # 30 syllables/chatter bursts in 4 s (too dense for a single stone drop on a 4 s clip)
+    for k in range(30):
+        t0 = 0.25 + k * 0.115
+        n_w = int(0.035 * sr)
+        tt = np.arange(n_w) / sr
+        f0 = 140.0 + (k % 4) * 35.0
+        syl = (np.sin(2 * np.pi * f0 * tt) * np.sin(np.pi * tt / (n_w / sr))).astype(np.float32)
+        i0 = int(t0 * sr)
+        audio[i0:i0 + n_w] += 0.12 * syl
+
+    for det in ("threshold", "ml"):
+        out = analyze_detailed(audio, sr, {"id": "short_chatter", "temp_c": 27.0}, detector=det)
+        assert out["result"]["depth_m"] is None
+        assert out["result"]["confidence"] == 0.0
+        assert "no_echo" in out["result"]["flags"]
+
+
+def test_finalize_live_audio_skips_bogus_split_on_non_echo_bursts(monkeypatch, tmp_path: Path):
+    import streamlit as st
+    import app.streamlit_app as app_mod
+
+    monkeypatch.setattr(app_mod, "RAW_DATA_DIR", tmp_path)
+    st.session_state["multi_test_trials"] = []
+
+    sr = 16000
+    rng = np.random.default_rng(77)
+    audio = np.round(40 * rng.standard_normal(4 * sr)).astype(np.int16)
+    # Two separate non-echo noise bursts spaced 2 s apart
+    for center in (0.4, 2.6):
+        i0 = int(center * sr)
+        burst = np.round(3500 * rng.standard_normal(int(0.10 * sr))).astype(np.int16)
+        audio[i0:i0 + burst.size] += burst
+
+    payload = app_mod._finalize_live_audio(
+        audio,
+        live_temp_c=27.2,
+        manual_temp_c=None,
+        true_depth_input=0.0,
+        location="live_test",
+        noise_condition="quiet",
+        notes="",
+        transport="wifi",
+        detector="threshold",
+        auto_split_drops=True,
+        auto_add_multi=True,
+    )
+    assert payload["result"]["depth_m"] is None
+    assert "no_echo" in payload["result"]["flags"]
+    assert len(payload["events"]) <= 1
