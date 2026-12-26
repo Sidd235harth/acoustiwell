@@ -1,0 +1,11 @@
+{
+  "id": "rec_0097",
+  "wav": "rec_0097.wav",
+  "sample_rate": 16000,
+  "temp_c": 23.49,
+  "true_depth_m": null,
+  "location": "electric_pump_well_4",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "scenario=pump_sound (Strong 50 Hz electric pump hum & pipe chatter); snr_db=7.2; seed=2026097; echo1_snr_db=4.1"
+}

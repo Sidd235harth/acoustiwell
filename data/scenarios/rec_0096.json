@@ -1,0 +1,11 @@
+{
+  "id": "rec_0096",
+  "wav": "rec_0096.wav",
+  "sample_rate": 16000,
+  "temp_c": 27.46,
+  "true_depth_m": null,
+  "location": "roadside_well_4",
+  "noise_condition": "traffic",
+  "source": "synthetic",
+  "notes": "scenario=traffic (Heavy road traffic, vehicle pass-bys & distant honks); snr_db=14.1; seed=2026096; echo1_snr_db=6.6"
+}

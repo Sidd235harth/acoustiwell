@@ -1,0 +1,11 @@
+{
+  "id": "rec_0090",
+  "wav": "rec_0090.wav",
+  "sample_rate": 16000,
+  "temp_c": 26.42,
+  "true_depth_m": null,
+  "location": "village_crowd_well_2",
+  "noise_condition": "crowd",
+  "source": "synthetic",
+  "notes": "scenario=people_talking (People talking nearby with voice bursts & chatter); snr_db=12.9; seed=2026090; echo1_snr_db=5.9"
+}

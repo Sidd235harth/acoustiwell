@@ -1,0 +1,11 @@
+{
+  "id": "rec_0052",
+  "wav": "rec_0052.wav",
+  "sample_rate": 16000,
+  "temp_c": 20.86,
+  "true_depth_m": null,
+  "location": "pump_house_well_11",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "real_single_splash_echo_dataset; scenario=pump_sound (Surging 50 Hz electric pump hum, starts & valve pops); snr_db=20.7; seed=203623; echo1_snr_db=15.0"
+}

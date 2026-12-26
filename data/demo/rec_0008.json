@@ -1,0 +1,11 @@
+{
+  "id": "rec_0008",
+  "wav": "rec_0008.wav",
+  "sample_rate": 16000,
+  "temp_c": 32.0,
+  "true_depth_m": null,
+  "location": "demo_site_f",
+  "noise_condition": "quiet",
+  "source": "synthetic",
+  "notes": "Warm deep borewell drop; snr_db=28.0; noise=pink; seed=9108; echo_atten=0.60; echo1_snr_db=23.2"
+}

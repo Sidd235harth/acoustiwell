@@ -32,3 +32,18 @@ Commands run:
 - `python -m pip install soundfile pyserial pytest pandas scikit-learn scipy numpy`
 - `python scripts/make_dataset.py --n 320`
 - `python -m pytest -s tests/`
+
+## Recording health guidance — 2026-12-10
+
+- Updated `app/streamlit_app.py` Analyze results to show peak, RMS, and percentage of samples near the clipping limit, with flag-specific guidance for `no_echo` and `low_snr`.
+- Verification command: `.\.venv\Scripts\python.exe -m pytest`
+- Result: 73 passed, 1 failed in 84.26s. The existing Gate 2 round-trip accuracy test failed: pass fractions were crowd 0.65, pink 0.75, pump 0.70, traffic 0.70, and white 0.70 (target >= 0.90). This change only affects Streamlit rendering.
+- Polished the recording health panel with a bordered card, clearer metric labels/help, shorter warning copy, and a clean-state message.
+- Syntax check: `.\.venv\Scripts\python.exe -m py_compile app\streamlit_app.py` passed.
+- Re-ran `.\.venv\Scripts\python.exe -m pytest`: 73 passed, 1 failed in 92.29s; the same pre-existing Gate 2 round-trip accuracy target failed with the same per-noise pass fractions.
+
+## Theme font sizing — 2026-12-25
+
+- Increased the dashboard's base text, captions, form controls, guide labels, sidebar text, buttons, and metric typography in `app/streamlit_app.py`.
+- Verification command: `.\.venv\Scripts\python.exe -m pytest`
+- Result: 73 passed, 1 failed in 42.59s. The existing Gate 2 round-trip accuracy test failed; pass fractions were crowd 0.65, pink 0.75, pump 0.70, traffic 0.70, and white 0.70 (target >= 0.90). The theme change only affects Streamlit styling.

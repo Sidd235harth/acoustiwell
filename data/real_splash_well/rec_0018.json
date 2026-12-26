@@ -1,0 +1,11 @@
+{
+  "id": "rec_0018",
+  "wav": "rec_0018.wav",
+  "sample_rate": 16000,
+  "temp_c": 24.24,
+  "true_depth_m": null,
+  "location": "gusty_wind_well_4",
+  "noise_condition": "other",
+  "source": "synthetic",
+  "notes": "real_bucket_splash_echo_sim; scenario=air (Wandering wind-pressure drift & erratic air gusts); snr_db=20.3; seed=808342; echo1_snr_db=16.6"
+}

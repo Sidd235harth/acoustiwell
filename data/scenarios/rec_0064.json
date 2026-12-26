@@ -1,0 +1,11 @@
+{
+  "id": "rec_0064",
+  "wav": "rec_0064.wav",
+  "sample_rate": 16000,
+  "temp_c": 34.49,
+  "true_depth_m": null,
+  "location": "diesel_pump_well_1",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "scenario=engine_pumping (Loud diesel engine pump chug & mechanical knocks); snr_db=9.1; seed=2026064; echo1_snr_db=4.6"
+}

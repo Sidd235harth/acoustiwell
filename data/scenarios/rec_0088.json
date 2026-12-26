@@ -1,0 +1,11 @@
+{
+  "id": "rec_0088",
+  "wav": "rec_0088.wav",
+  "sample_rate": 16000,
+  "temp_c": 32.1,
+  "true_depth_m": null,
+  "location": "windy_air_well_2",
+  "noise_condition": "other",
+  "source": "synthetic",
+  "notes": "scenario=air (Strong wind gusts & turbulent air across borewell); snr_db=6.7; seed=2026088; echo1_snr_db=0.2"
+}

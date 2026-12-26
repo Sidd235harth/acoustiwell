@@ -1,0 +1,11 @@
+{
+  "id": "rec_0004",
+  "wav": "rec_0004.wav",
+  "sample_rate": 16000,
+  "temp_c": 33.86,
+  "true_depth_m": null,
+  "location": "engine_pump_well_1",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "whatsapp_2_58_bucket_splash_well_sim; scenario=engine_pumping (Variable-RPM diesel engine pump chugs & knocks); snr_db=24.9; seed=909072; echo1_snr_db=21.9"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "rec_0005",
+  "wav": "rec_0005.wav",
+  "sample_rate": 16000,
+  "temp_c": 25.0,
+  "true_depth_m": null,
+  "location": "demo_site_c",
+  "noise_condition": "quiet",
+  "source": "synthetic",
+  "notes": "Clear slow multi-echo borewell; snr_db=29.0; noise=pink; seed=9105; echo_atten=0.62; echo1_snr_db=24.0"
+}

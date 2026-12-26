@@ -1,0 +1,11 @@
+{
+  "id": "rec_0010",
+  "wav": "rec_0010.wav",
+  "sample_rate": 16000,
+  "temp_c": 32.36,
+  "true_depth_m": null,
+  "location": "courtyard_well_2",
+  "noise_condition": "crowd",
+  "source": "synthetic",
+  "notes": "whatsapp_2_58_bucket_splash_well_sim; scenario=people_talking (Intermittent people talking, pauses & bumps); snr_db=25.0; seed=909192; echo1_snr_db=21.6"
+}

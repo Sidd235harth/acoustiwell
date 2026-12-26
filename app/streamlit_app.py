@@ -3,6 +3,7 @@
 import html
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +38,12 @@ from borewell.pipeline import analyze_detailed  # noqa: E402
 HISTORY_PATH = ROOT / "results" / "history.csv"
 COMPARE_PATH = ROOT / "results" / "compare.csv"
 RAW_DATA_DIR = ROOT / "data" / "raw"
+DEMO_DATA_DIR = ROOT / "data" / "demo"
+REAL_SPLASH_55_DIR = ROOT / "data" / "real_splash_55"
+REAL_SPLASH_DATA_DIR = ROOT / "data" / "real_splash_well"
+FIELD_RICH_DATA_DIR = ROOT / "data" / "field_rich"
+DISTURBED_DATA_DIR = ROOT / "data" / "disturbed"
+SCENARIO_DATA_DIR = ROOT / "data" / "scenarios"
 SYNTHETIC_DATA_DIR = ROOT / "data" / "synthetic"
 MODEL_PATH = ROOT / "models" / "rf_detector.joblib"
 
@@ -158,39 +165,64 @@ def apply_theme() -> None:
         """
         <style>
         @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap');
-        :root { --ink: #173b3b; --muted: #5a7470; --teal: #087f75; --mint: #dff3e9; --sand: #f8f6ef; --line: #dce7e0; }
-        .stApp { background: #f5f7f3; color: var(--ink); }
+        :root { --ink: #153c3a; --muted: #526e68; --teal: #087f75; --mint: #e2f3eb; --sand: #f8f7f1; --line: #d7e5dd; --gold: #e9b45f; }
+        @keyframes rise-in { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes soft-glow { 0%, 100% { box-shadow: 0 14px 35px #123d3c20; } 50% { box-shadow: 0 16px 40px #087f7528; } }
+        .stApp { background: radial-gradient(ellipse at 10% 0%, #eaf5ed 0, transparent 36%), linear-gradient(180deg, #f8f8f3 0%, #f1f6f1 100%); color: var(--ink); font-family: 'DM Sans', 'Segoe UI', Arial, sans-serif; font-size: 19px; }
+        [data-testid="stAppViewContainer"] .main p,
+        [data-testid="stAppViewContainer"] .main li { font-size: 1.16rem; line-height: 1.58; color: #294b48; }
+        [data-testid="stAppViewContainer"] .main [data-testid="stCaptionContainer"] { font-size: 1.08rem; line-height: 1.5; color: #496661; }
+        [data-testid="stAppViewContainer"] .main label,
+        [data-testid="stAppViewContainer"] .main input,
+        [data-testid="stAppViewContainer"] .main textarea,
+        [data-testid="stAppViewContainer"] .main [data-baseweb="select"],
+        [data-testid="stAppViewContainer"] .main div[data-testid="stRadio"] label { font-size: 1.18rem; }
         h1, h2, h3 { font-family: 'Manrope', sans-serif; color: var(--ink); letter-spacing: -0.035em; }
-        p, label, [data-testid="stMarkdownContainer"] { font-family: 'DM Sans', sans-serif; }
-        [data-testid="stSidebar"] { background: #123d3c; }
+        p, label, [data-testid="stMarkdownContainer"] { font-family: 'DM Sans', 'Segoe UI', Arial, sans-serif; }
+        [data-testid="stSidebar"] { background: linear-gradient(165deg, #103a39 0%, #14574f 58%, #17413e 100%); box-shadow: 5px 0 24px #123d3c12; }
         [data-testid="stSidebar"] * { color: #eef8f1 !important; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label { padding: .45rem .7rem; border-radius: 10px; }
         [data-testid="stSidebar"] [data-testid="stRadio"] label:hover { background: rgba(255,255,255,0.08); }
-        .hero { padding: 1.85rem 2.1rem; border-radius: 22px; color: #f5fff8;
-          background: radial-gradient(circle at 85% 15%, #39aa8a 0, transparent 28%), linear-gradient(120deg,#123d3c,#17695f 62%,#228777);
-          margin: .3rem 0 1.25rem; box-shadow: 0 14px 35px #123d3c20; }
-        .hero h1 { color: white; font-size: clamp(1.9rem,3.8vw,3rem); margin: .2rem 0 .4rem; }
-        .hero p { color: #d6eee4; max-width: 720px; margin-bottom: 0; font-size: 1.02rem; }
-        .eyebrow { text-transform: uppercase; font-size: .74rem; letter-spacing: .15em; font-weight: 700; color: #a9e0c8; }
-        .section-label { color: var(--muted); text-transform: uppercase; font-size: .75rem; letter-spacing: .13em; font-weight: 700; margin-bottom: .15rem; }
+        .hero { position: relative; overflow: hidden; padding: 2rem 2.2rem; border: 1px solid #ffffff22; border-radius: 24px; color: #f5fff8;
+          background: radial-gradient(circle at 88% 8%, #e9b45f66 0, transparent 22%), radial-gradient(circle at 78% 110%, #42b394 0, transparent 36%), linear-gradient(120deg,#103b3b,#155b54 58%,#147d6c);
+          margin: .3rem 0 1.25rem; box-shadow: 0 16px 38px #123d3c24; animation: rise-in .55s ease-out both, soft-glow 8s ease-in-out 1s infinite; }
+        .hero h1 { color: white; font-size: clamp(2.4rem,4.3vw,3.6rem); margin: .2rem 0 .5rem; }
+        .hero p { color: #e1f4eb; max-width: 820px; margin-bottom: 0; font-size: 1.25rem; line-height: 1.55; }
+        .eyebrow { text-transform: uppercase; font-size: .92rem; letter-spacing: .13em; font-weight: 700; color: #bcebd6; }
+        .section-label { color: #45635e; text-transform: uppercase; font-size: .94rem; letter-spacing: .1em; font-weight: 750; margin-bottom: .2rem; }
         .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: .65rem; margin: .45rem 0 1rem; }
-        .guide-card { background: white; border: 1px solid var(--line); border-radius: 14px; padding: .7rem .85rem; box-shadow: 0 3px 12px #123d3c06; }
-        .guide-step { font-size: .7rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--teal); }
-        .guide-title { font-family: 'Manrope', sans-serif; font-weight: 700; font-size: .92rem; color: var(--ink); margin: .12rem 0; }
-        .guide-desc { font-size: .8rem; color: var(--muted); line-height: 1.32; }
+        .guide-card { position: relative; overflow: hidden; background: linear-gradient(145deg, #ffffff 0%, #fbfdfa 100%); border: 1px solid var(--line); border-radius: 16px; padding: .85rem 1rem .9rem; box-shadow: 0 5px 16px #123d3c08; transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; animation: rise-in .45s ease-out both; }
+        .guide-card::before { content: ''; position: absolute; inset: 0 0 auto; height: 3px; background: linear-gradient(90deg, var(--teal), #70c8a6, var(--gold)); }
+        .guide-card:nth-child(2) { animation-delay: .07s; }
+        .guide-card:nth-child(3) { animation-delay: .14s; }
+        .guide-card:hover { transform: translateY(-3px); border-color: #91cdb9; box-shadow: 0 12px 27px #123d3c16; }
+        .guide-step { font-size: 1.04rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: #06675f; }
+        .guide-title { font-family: 'Manrope', sans-serif; font-weight: 700; font-size: 1.2rem; color: var(--ink); margin: .25rem 0; }
+        .guide-desc { font-size: 1.1rem; color: #496661; line-height: 1.5; }
         .meta-pills { display: flex; flex-wrap: wrap; gap: .45rem; margin: .35rem 0 .8rem; }
-        .meta-pill { background: #e9f3ee; color: #174947; border: 1px solid #cde0d7; border-radius: 999px;
-          padding: .22rem .68rem; font-size: .78rem; font-weight: 600; }
+        .meta-pill { background: linear-gradient(135deg, #eef8f2, #e4f2eb); color: #174947; border: 1px solid #cde0d7; border-radius: 999px;
+          padding: .24rem .72rem; font-size: .88rem; font-weight: 600; }
         .meta-pill b { color: #0c2f2e; font-weight: 700; }
         .sidebar-box { background: rgba(255,255,255,0.07); border: 1px solid rgba(169,224,200,0.22);
-          border-radius: 12px; padding: .65rem .78rem; margin-top: .45rem; font-size: .8rem; line-height: 1.45; }
-        .sidebar-box-title { font-size: .7rem; text-transform: uppercase; letter-spacing: .12em; font-weight: 700;
+          border-radius: 12px; padding: .7rem .82rem; margin-top: .45rem; font-size: 1rem; line-height: 1.5; }
+        .sidebar-box-title { font-size: .9rem; text-transform: uppercase; letter-spacing: .1em; font-weight: 700;
           color: #a9e0c8 !important; margin-bottom: .35rem; }
-        div[data-testid="stMetric"] { background: white; border: 1px solid #e5ece5; padding: .95rem 1.05rem; border-radius: 16px; box-shadow: 0 5px 18px #123d3c08; }
-        div[data-testid="stMetricLabel"] p { color: #5a7470; font-weight: 600; }
-        div[data-testid="stMetricValue"] { color: #087f75; font-family: 'Manrope',sans-serif; }
-        .stButton > button { border-radius: 11px; border: 0; background: #087f75; color: white; font-weight: 700; padding: .55rem 1rem; }
-        .stButton > button:hover { background: #06675f; color: white; }
+        div[data-testid="stMetric"] { background: linear-gradient(145deg, #ffffff 0%, #f7fbf8 100%); border: 1px solid #dce9e1; border-top: 3px solid #75bda2; padding: .95rem 1.05rem; border-radius: 16px; box-shadow: 0 5px 18px #123d3c08; transition: transform .18s ease, box-shadow .18s ease; }
+        div[data-testid="stMetric"]:hover { transform: translateY(-2px); box-shadow: 0 9px 24px #123d3c12; }
+        div[data-testid="stMetricLabel"] p { color: #5a7470; font-size: 1.02rem; font-weight: 600; }
+        div[data-testid="stMetricValue"] { color: #087f75; font-family: 'Manrope',sans-serif; font-size: 2rem; font-weight: 800; }
+        div[data-testid="stVerticalBlockBorderWrapper"] { border-color: #dce9e1 !important; border-radius: 18px !important; box-shadow: 0 8px 24px #123d3c08; }
+        .stButton > button { border-radius: 11px; border: 0; background: #087f75; color: white; font-size: 1.16rem; font-weight: 700; padding: .75rem 1.15rem; transition: transform .16s ease, box-shadow .16s ease, background .16s ease; }
+        .stButton > button:hover { background: #06675f; color: white; transform: translateY(-2px); box-shadow: 0 7px 16px #087f7533; }
+        .stButton > button:active { transform: translateY(0) scale(.98); }
+        [data-testid="stFileUploaderDropzone"] { border: 1.5px dashed #8fb8a7; border-radius: 15px; background: linear-gradient(145deg, #ffffff, #f5faf6); transition: border-color .18s ease, background .18s ease, box-shadow .18s ease; }
+        [data-testid="stFileUploaderDropzone"]:hover { border-color: var(--teal); background: #eff9f3; box-shadow: 0 6px 18px #087f7515; }
+        div[data-testid="stRadio"] label { border-radius: 11px; transition: color .16s ease, background .16s ease; }
+        div[data-testid="stRadio"] label:hover { background: #e8f4ed; }
+        [data-testid="stAlert"] { border-radius: 14px; border: 1px solid #d9e8de; box-shadow: 0 4px 14px #123d3c08; }
+        [data-testid="stTabs"] button { transition: color .16s ease, background .16s ease; }
+        [data-testid="stTabs"] button[aria-selected="true"] { color: var(--teal); font-weight: 700; }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; } }
         </style>
         """,
         unsafe_allow_html=True,
@@ -424,10 +456,28 @@ def render_live_telemetry_fragment(
     )
 
     if snap.capture_active:
-        st.info(
-            f"● **Recording live ({snap.capture_progress_s:.1f} s)** — Drop your stone(s) whenever ready, "
-            "then click **Stop & Analyze** (no 10 s limit)."
+        drop_prompt_at = float(st.session_state.get("drop_prompt_at", 0.0))
+        countdown_s = max(0, int(np.ceil(drop_prompt_at - time.monotonic())))
+        if countdown_s > 0:
+            prompt_title = f"GET READY — {countdown_s}"
+            prompt_detail = "The stone drop cue is coming up."
+            prompt_color = "#165d72"
+            prompt_bg = "#e8f6fb"
+        else:
+            prompt_title = "DROP NOW"
+            prompt_detail = "After the splash, wait several seconds for the echo, then click Stop & Analyze."
+            prompt_color = "#8f1738"
+            prompt_bg = "#fff0f3"
+        st.markdown(
+            f"""<div style="text-align:center; padding:24px 16px; margin:10px 0 18px;
+            border:3px solid {prompt_color}; border-radius:18px; background:{prompt_bg};">
+            <div style="font-size:clamp(2.6rem, 7vw, 5rem); line-height:1.05; font-weight:900;
+            letter-spacing:.04em; color:{prompt_color};">{prompt_title}</div>
+            <div style="font-size:1.15rem; margin-top:10px; color:#263746;">{prompt_detail}</div>
+            </div>""",
+            unsafe_allow_html=True,
         )
+        st.caption(f"Recording in progress · {snap.capture_progress_s:.1f} s")
         stop_col, cancel_col = st.columns(2)
         with stop_col:
             if st.button(
@@ -437,6 +487,7 @@ def render_live_telemetry_fragment(
                 help="Saves the recording to data/raw/, splits drops if enabled, and estimates depth below.",
             ):
                 recorded = stream.stop_capture()
+                st.session_state.pop("drop_prompt_at", None)
                 if recorded.size < SR // 2:
                     st.warning("Recording was shorter than 0.5 s. Click Start Recording and wait around the drop.")
                 else:
@@ -457,6 +508,7 @@ def render_live_telemetry_fragment(
         with cancel_col:
             if st.button("Cancel recording", key="cancel_live_capture"):
                 stream.cancel_capture()
+                st.session_state.pop("drop_prompt_at", None)
                 st.rerun()
     else:
         act_left, act_right = st.columns(2)
@@ -468,6 +520,7 @@ def render_live_telemetry_fragment(
                 help="Start recording with no 10 s limit. Great for capturing 3–4 stone drops in one run.",
             ):
                 stream.start_capture(None)
+                st.session_state["drop_prompt_at"] = time.monotonic() + 2.0
                 st.rerun()
         with act_right:
             can_snapshot = snap.buffered_s >= 3.0
@@ -700,35 +753,53 @@ def render_live_esp32_source(detector: str = "threshold") -> dict | None:
 
 
 def render_upload_source(detector: str = "threshold") -> dict | None:
-    """Render file upload widgets and return analyzed payload when both files are provided."""
+    """Render WAV upload with optional metadata JSON and return the analysis payload."""
     with st.container(border=True):
         st.markdown('<div class="section-label">Step 1 · File Upload</div>', unsafe_allow_html=True)
-        intro, workflow = st.columns([1.35, 1], gap="large")
-        with intro:
-            st.markdown("### Start with a recording")
-            st.caption("Upload a mono 16 kHz WAV recording and its paired metadata JSON. Analysis runs locally.")
-            audio_file = st.file_uploader("Audio recording · WAV", type=["wav"], key="audio")
-            meta_file = st.file_uploader("Recording details · JSON", type=["json"], key="metadata")
-        with workflow:
-            st.markdown("### What happens next")
-            st.markdown(
-                "**01 · Find events**  \nDetect the splash and candidate echoes.\n\n"
-                "**02 · Validate & refine**  \nFilter false peaks and refine delay with sub-sample correlation.\n\n"
-                "**03 · Estimate depth**  \nApply `d = c × Δt / 2` using the speed of sound at the recorded temperature."
-            )
-            st.caption("Metadata `temp_c` is recommended (falls back to 20.0 °C with `no_temp` flag if missing).")
+        st.markdown("### 🎧 Upload a recording")
+        st.caption("Choose a mono WAV. You can analyze it without a metadata file.")
+        audio_file = st.file_uploader("📁 Choose WAV recording", type=["wav"], key="audio")
+        meta_file = st.file_uploader("🧾 Add metadata JSON (optional)", type=["json"], key="metadata")
+        if meta_file is None:
+            with st.expander("🌡️ Recording details", expanded=False):
+                upload_temp_c = st.number_input(
+                    "Temperature when recorded (°C)",
+                    min_value=-20.0,
+                    max_value=60.0,
+                    value=20.0,
+                    step=0.5,
+                    key="upload_temp_c",
+                    help="Used to calculate the speed of sound. Enter the recording location's temperature if known.",
+                )
+                upload_source = st.selectbox(
+                    "Recording source",
+                    options=["real", "synthetic"],
+                    key="upload_source",
+                    help="Choose synthetic if this WAV was generated for testing.",
+                )
+        st.caption("For best results, use a clear recording near 16 kHz. The app detects the splash and returning echo.")
 
-    if not (audio_file and meta_file):
-        st.info("Add both files to see your analysis here.", icon="⬆️")
+    if audio_file is None:
+        st.info("Upload a WAV recording to see your analysis here. You can add its metadata JSON if available.")
         return None
 
     try:
         import soundfile as sf
 
         audio, sample_rate = sf.read(audio_file, dtype="float32")
-        meta = json.loads(meta_file.getvalue())
-        if not isinstance(meta, dict):
-            raise ValueError("Metadata JSON must contain an object.")
+        if meta_file is not None:
+            meta = json.loads(meta_file.getvalue())
+            if not isinstance(meta, dict):
+                raise ValueError("Metadata JSON must contain an object.")
+        else:
+            meta = {
+                "id": Path(audio_file.name).stem,
+                "wav": audio_file.name,
+                "sample_rate": sample_rate,
+                "temp_c": upload_temp_c,
+                "source": upload_source,
+                "notes": "Metadata entered during WAV-only upload.",
+            }
         return _build_analysis_payload(
             audio, sample_rate, meta, default_id=Path(audio_file.name).stem, detector=detector
         )
@@ -738,9 +809,19 @@ def render_upload_source(detector: str = "threshold") -> dict | None:
 
 
 def list_project_recordings() -> list[tuple[str, Path, Path]]:
-    """List paired WAV + JSON recordings from data/raw and data/synthetic."""
+    """List paired WAV + JSON recordings across project data folders."""
     entries: list[tuple[str, Path, Path]] = []
-    for folder, label, reverse in ((RAW_DATA_DIR, "raw", True), (SYNTHETIC_DATA_DIR, "synthetic", False)):
+    folders = (
+        (DEMO_DATA_DIR, "demo", False),
+        (REAL_SPLASH_55_DIR, "real_splash_55", False),
+        (REAL_SPLASH_DATA_DIR, "real_splash_well", False),
+        (FIELD_RICH_DATA_DIR, "field_rich", False),
+        (DISTURBED_DATA_DIR, "disturbed", False),
+        (SCENARIO_DATA_DIR, "scenarios", False),
+        (RAW_DATA_DIR, "raw", True),
+        (SYNTHETIC_DATA_DIR, "synthetic", False),
+    )
+    for folder, label, reverse in folders:
         if not folder.exists():
             continue
         metas = [p for p in sorted(folder.glob("rec_*.json"), reverse=reverse) if not p.name.endswith(".labels.json")]
@@ -752,19 +833,29 @@ def list_project_recordings() -> list[tuple[str, Path, Path]]:
 
 
 def render_project_data_source(detector: str = "threshold") -> dict | None:
-    """Allow selecting an existing recording pair from data/raw or data/synthetic."""
+    """Allow selecting an existing recording pair from data/ folders."""
     entries = list_project_recordings()
     if not entries:
-        st.info("No saved recordings found in `data/raw/` or `data/synthetic/` yet.")
+        st.info("No saved recordings found in `data/` yet.")
         return None
 
+    demo_count = sum(1 for label, _, _ in entries if label.startswith("demo/"))
+    real_splash_55_count = sum(1 for label, _, _ in entries if label.startswith("real_splash_55/"))
+    real_splash_count = sum(1 for label, _, _ in entries if label.startswith("real_splash_well/"))
+    field_rich_count = sum(1 for label, _, _ in entries if label.startswith("field_rich/"))
+    disturbed_count = sum(1 for label, _, _ in entries if label.startswith("disturbed/"))
+    scenario_count = sum(1 for label, _, _ in entries if label.startswith("scenarios/"))
     raw_count = sum(1 for label, _, _ in entries if label.startswith("raw/"))
-    syn_count = len(entries) - raw_count
+    syn_count = sum(1 for label, _, _ in entries if label.startswith("synthetic/"))
 
     with st.container(border=True):
         st.markdown('<div class="section-label">Step 1 · Saved Project Library</div>', unsafe_allow_html=True)
         st.caption(
-            f"Browse **{raw_count} real** (`data/raw/`) and **{syn_count} synthetic** (`data/synthetic/`) recordings."
+            f"Browse **{demo_count} demo** (`data/demo/`), **{real_splash_55_count} real_splash_55** (`data/real_splash_55/`), "
+            f"**{real_splash_count} real_splash_well** (`data/real_splash_well/`), "
+            f"**{field_rich_count} field_rich** (`data/field_rich/`), "
+            f"**{disturbed_count} disturbed** (`data/disturbed/`), **{scenario_count} scenarios** (`data/scenarios/`), "
+            f"**{raw_count} real** (`data/raw/`), and **{syn_count} synthetic** (`data/synthetic/`) recordings."
         )
         labels = [label for label, _, _ in entries]
         chosen = st.selectbox("Select a recording from data/", labels, key="project_data_choice")
@@ -822,6 +913,44 @@ def _render_diagnostics_tab(diagnostics: dict) -> None:
     st.json(diagnostics.get("depth_inputs", {}))
 
 
+def _render_recording_health(audio: np.ndarray, flags: list[str]) -> None:
+    """Summarize capture level and give practical guidance for detector warnings."""
+    with st.container(border=True):
+        st.markdown("### Recording health")
+        st.caption("A quick check of audio level and the detector’s warnings.")
+        if audio.size == 0:
+            st.warning("This recording is empty. Check the connection, then record again.")
+            return
+
+        peak = float(np.max(np.abs(audio)))
+        rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64))))
+        clipped_pct = float(np.mean(np.abs(audio) >= 0.999) * 100.0)
+        a, b, c = st.columns(3)
+        a.metric("Peak level", f"{peak:.3f} / 1.000", help="Largest absolute sample; 1.000 is the digital limit.")
+        b.metric("Average level", f"{rms:.4f}", help="RMS level across the full recording.")
+        c.metric("At digital limit", f"{clipped_pct:.2f}%", help="Samples at or very near the maximum representable level.")
+
+        if clipped_pct >= 0.1:
+            st.warning(
+                "**Audio is clipping.** Move the mic farther from loud impacts or reduce input gain if available, then record again.",
+            )
+        elif peak < 0.01:
+            st.warning(
+                "**Very quiet signal.** Check mic power and wiring, then confirm the live input level moves when you make a sound.",
+            )
+
+        if "no_echo" in flags:
+            st.info(
+                "**Echo not confirmed.** Look for a splash followed by a later sound in the waveform. Reduce nearby noise and try another drop from the intended mic position.",
+            )
+        if "low_snr" in flags:
+            st.info(
+                "**Recording is noisy or uncertain.** Reduce background noise, keep the mic and wiring still, and repeat the drop. Compare repeated estimates with a known depth before relying on them.",
+            )
+        if not flags and clipped_pct < 0.1 and peak >= 0.01:
+            st.success("No capture or detector warnings for this recording.")
+
+
 def render_analysis_result(payload: dict) -> None:
     """Render estimated depth, delay, audio playback, waveform, used events, and diagnostics."""
     audio = np.asarray(payload["audio"], dtype=np.float32)
@@ -841,24 +970,26 @@ def render_analysis_result(payload: dict) -> None:
         st.caption(f"Recording file: `{saved_path}`")
     _render_meta_pills(meta, result=result)
 
+    _render_recording_health(audio, result.get("flags", []))
+
     a, b, c, d = st.columns(4)
     a.metric(
-        "Estimated depth",
+        "📏 Estimated depth",
         f"{result['depth_m']:.2f} m" if result["depth_m"] is not None else "No estimate",
-        help="Water depth computed from d = c × Δt / 2 when a valid echo (10–120 m) is confirmed.",
+        help="Water depth computed from d = c × Δt / 2 when a valid echo (3–120 m) is confirmed.",
     )
     b.metric(
-        "Echo delay",
+        "⏱️ Echo delay",
         f"{result['delay_s'] * 1000:.1f} ms" if result["delay_s"] is not None else "—",
         help="Refined round-trip gap Δt between the splash and its first returning echo.",
     )
     c.metric(
-        "Confidence",
+        "🎯 Confidence",
         f"{result['confidence']:.0%}",
         help="Combined score from correlation quality, repeated echo spacing, SNR, and detector agreement.",
     )
     d.metric(
-        "Echoes found",
+        "🔊 Echoes found",
         result["echo_count"],
         help="Number of validated echoes consistent with k × Δt spacing.",
     )
@@ -890,7 +1021,7 @@ def render_analysis_result(payload: dict) -> None:
     left, mid, _ = st.columns([1, 1.3, 2])
     with left:
         if st.button(
-            "Save result",
+            "💾 Save result",
             type="primary",
             key=f"save_result_{result['id']}_{result['detector']}",
             help="Appends this depth result to results/history.csv (visible on the History page).",
@@ -899,7 +1030,7 @@ def render_analysis_result(payload: dict) -> None:
             st.success("Saved to analysis history.")
     with mid:
         if st.button(
-            "Add to Multi-Test",
+            "➕ Add to Multi-Test",
             key=f"add_multi_{result['id']}_{result['detector']}",
             help="Adds this drop to the Multi-drop consensus table below (target: 3–4 drops).",
         ):
@@ -989,36 +1120,42 @@ def render_multi_test_section(target_trials: int = 4) -> None:
 
 def render_analyze_page() -> None:
     show_header(
-        "Know what’s below.",
-        "Stream live from your ESP32 or analyze saved borewell splash-echo recordings.",
-        "Borewell acoustics · analysis workspace",
+        "Borewell depth analysis",
+        "Estimate water depth from the splash and returning echo in a recording.",
+        "Borewell acoustics / analysis workspace",
     )
+    with st.container(border=True):
+        st.markdown('<div class="section-label">STEP 1 / CHOOSE INPUT</div>', unsafe_allow_html=True)
+        st.markdown("### Select your audio source")
+        st.caption("Choose a saved recording, upload a WAV, or connect the ESP32 microphone.")
+        src_col, det_col = st.columns([2, 1])
+        with src_col:
+            mode = st.radio(
+                "Input source",
+                ["Live ESP32", "Upload files", "Project data"],
+                horizontal=True,
+                index=0,
+                key="analyze_source_mode",
+                help="Upload files is the easiest way to try the analysis. Live ESP32 uses connected hardware; Project data opens saved clips.",
+            )
+        with det_col:
+            detector_options = ["threshold", "ml"] if MODEL_PATH.exists() else ["threshold"]
+            with st.expander("Detector settings", expanded=False):
+                detector = st.radio(
+                    "Detection method",
+                    detector_options,
+                    horizontal=True,
+                    key="analyze_detector_choice",
+                    help="Threshold is the standard method. ML is available when a trained model is present.",
+                )
     _render_guide_cards(
         [
-            ("Step 1 · Input", "Choose Live, Upload, or data/", "Stream from ESP32 Wi-Fi/USB, upload a WAV+JSON pair, or inspect saved clips."),
-            ("Step 2 · Detect", "threshold vs. ml", "threshold uses adaptive DSP energy peaks; ml uses the trained RandomForest detector."),
-            ("Step 3 · Inspect", "Waveform & Diagnostics", "Review depth (d = c×Δt/2), echo markers, and rejected peak reasons below."),
-            ("Step 4 · Verify", "Multi-Test (3–4 drops)", "Combine repeated drops to confirm repeatable depth and boost confidence."),
+            ("NEXT / REVIEW RESULT", "Depth and waveform", "See the detected splash, echo, delay, and confidence."),
+            ("THEN / CHECK REPEATABILITY", "Add more drops", "Compare repeated recordings in the multi-test summary."),
         ]
     )
-    src_col, det_col = st.columns([2, 1])
-    with src_col:
-        mode = st.radio(
-            "Input source",
-            ["Live ESP32", "Upload files", "Project data"],
-            horizontal=True,
-            key="analyze_source_mode",
-            help="Live ESP32 = stream hardware sensor; Upload files = local WAV+JSON; Project data = files in data/.",
-        )
-    with det_col:
-        detector_options = ["threshold", "ml"] if MODEL_PATH.exists() else ["threshold"]
-        detector = st.radio(
-            "Detector",
-            detector_options,
-            horizontal=True,
-            key="analyze_detector_choice",
-            help="threshold = adaptive envelope DSP; ml = trained RandomForest frame classifier + correlation refinement.",
-        )
+    if mode == "Upload files":
+        st.info("For a simple demo, upload a WAV recording. A JSON file and live hardware are optional.")
     if mode == "Live ESP32":
         payload = render_live_esp32_source(detector=detector)
     elif mode == "Upload files":
@@ -1138,7 +1275,7 @@ def _count_saved_history() -> int:
 
 
 def main() -> None:
-    st.set_page_config(page_title="Borewell · Depth analysis", page_icon="💧", layout="wide")
+    st.set_page_config(page_title="Borewell · Depth analysis", layout="wide")
     apply_theme()
     with st.sidebar:
         st.markdown("## 💧 Borewell")
@@ -1192,7 +1329,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         st.divider()
-        st.caption("Synthetic & field acoustic dashboard · Echo-based (10–120 m)")
+        st.caption("Synthetic & field acoustic dashboard · Echo-based (3–120 m)")
     if page == "Analyze":
         render_analyze_page()
     elif page == "Compare":
@@ -1203,3 +1340,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

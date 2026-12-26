@@ -1,0 +1,11 @@
+{
+  "id": "rec_0010",
+  "wav": "rec_0010.wav",
+  "sample_rate": 16000,
+  "temp_c": 22.0,
+  "true_depth_m": null,
+  "location": "demo_site_h",
+  "noise_condition": "crowd",
+  "source": "synthetic",
+  "notes": "Moderate borewell drop (crowd); snr_db=26.0; noise=crowd; seed=9110; echo_atten=0.58; echo1_snr_db=19.7"
+}

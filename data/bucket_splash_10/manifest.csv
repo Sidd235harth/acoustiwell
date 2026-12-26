@@ -1,0 +1,11 @@
+id,scenario,noise_condition,location,depth_band,temp_c,snr_db,splash_t_s,peak_level,min_1s_rms,rms_max_min,echo_count_labels
+rec_0001,traffic,traffic,highway_well_1,mid,25.56,19.6,5.429249,0.799,0.0319,3.0,16
+rec_0002,pump_sound,pump,pump_house_well_1,mid,23.81,21.1,4.817944,0.719,0.0267,3.3,18
+rec_0003,air,other,gusty_wind_well_1,mid,33.1,20.7,5.567505,0.749,0.0274,3.5,21
+rec_0004,engine_pumping,pump,engine_pump_well_1,mid,33.86,18.9,1.766517,0.804,0.0295,3.9,17
+rec_0005,people_talking,crowd,courtyard_well_1,mid,26.26,21.2,1.472903,0.693,0.0338,3.3,18
+rec_0006,traffic,traffic,highway_well_2,mid,19.45,21.9,1.157548,0.878,0.0487,2.1,22
+rec_0007,pump_sound,pump,pump_house_well_2,mid,27.33,18.6,5.144658,0.766,0.0282,4.0,14
+rec_0008,air,other,gusty_wind_well_2,mid,27.71,23.6,4.251435,0.792,0.0225,3.9,22
+rec_0009,engine_pumping,pump,engine_pump_well_2,overlap,27.55,20.4,5.008079,0.871,0.0262,4.4,19
+rec_0010,people_talking,crowd,courtyard_well_2,mid,32.36,20.9,4.33857,0.765,0.0304,2.2,14

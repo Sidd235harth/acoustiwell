@@ -13,7 +13,7 @@ class EchoConfig:
     """Frozen detector thresholds; values are held constant for the current evaluation."""
 
     # name                         value        meaning
-    min_depth_m: float = 10.0                   # earliest supported echo delay, converted by c(T)
+    min_depth_m: float = 3.0                    # earliest supported echo delay, converted by c(T)
     max_depth_m: float = 120.0                  # reject estimates beyond synthetic project range
     min_echo_correlation: float = 0.35          # normalized splash/template match
     min_periodic_correlation: float = 0.55      # repeated echo-train support

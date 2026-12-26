@@ -1,0 +1,11 @@
+{
+  "id": "rec_0011",
+  "wav": "rec_0011.wav",
+  "sample_rate": 16000,
+  "temp_c": 23.28,
+  "true_depth_m": null,
+  "location": "highway_well_3",
+  "noise_condition": "traffic",
+  "source": "synthetic",
+  "notes": "scenario=traffic (Erratic passing traffic swells, braking & honks); snr_db=23.7; seed=606208; echo1_snr_db=20.0"
+}

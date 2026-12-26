@@ -1,0 +1,11 @@
+{
+  "id": "rec_0004",
+  "wav": "rec_0004.wav",
+  "sample_rate": 16000,
+  "temp_c": 28.0,
+  "true_depth_m": null,
+  "location": "demo_site_b",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "Site B drop #3 (50 Hz pump); snr_db=27.0; noise=pump; seed=9104; echo_atten=0.60; echo1_snr_db=19.3"
+}

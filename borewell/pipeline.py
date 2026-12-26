@@ -60,12 +60,14 @@ def _build_failure_reason(
     min_delay: float,
     max_delay: float,
     c_mps: float,
+    total_cand_count: int | None = None,
 ) -> str:
     if not events:
         return "No signal events crossed the adaptive detection threshold."
     if excessive:
+        peak_count = max(len(events), total_cand_count or 0)
         return (
-            f"Too many transient peaks ({len(events)} in recording); "
+            f"Too many transient peaks ({peak_count} in recording); "
             "signal resembles continuous speech/chatter or heavy noise rather than a clean drop."
         )
     if not candidate_diag:
@@ -112,16 +114,17 @@ def analyze_detailed(
     min_delay = 2 * ECHO_CONFIG.min_depth_m / c_mps
     max_delay = 2 * ECHO_CONFIG.max_depth_m / c_mps
 
-    total_cand_count = len(detect_info.get("raw_candidates", []))
+    raw_cands = detect_info.get("raw_candidates", [])
+    loud_cand_count = sum(1 for c in raw_cands if float(c.get("strength", 0.0)) >= 0.25)
     duration_s = max(1.0, signal_arr.size / sr) if sr > 0 else 10.0
     max_total_allowed = max(14, int(round(6.0 * duration_s)))
-    total_excessive = total_cand_count > max_total_allowed
+    total_excessive = loud_cand_count > max_total_allowed
 
-    splashes = [] if total_excessive else [event for event in events if event.type == "splash"]
+    splashes = [event for event in events if event.type == "splash"]
+    validated, excessive, echo_diag = validate_echo_events_with_diagnostics(signal_arr, sr, events, temp_c)
     if total_excessive:
-        validated, excessive, echo_diag = [], True, []
-    else:
-        validated, excessive, echo_diag = validate_echo_events_with_diagnostics(signal_arr, sr, events, temp_c)
+        validated = []
+        excessive = True
     candidate_events = splashes[:1] + validated
     delay, raw_echo_count, quality, coarse_timing, periodic_quality = estimate_delay_with_status(
         signal_arr, sr, candidate_events, temp_c
@@ -159,6 +162,7 @@ def analyze_detailed(
             min_delay,
             max_delay,
             c_mps,
+            total_cand_count=loud_cand_count if total_excessive else len(events),
         )
     else:
         used_echoes, unaligned = _used_echoes_for_delay(splashes[0], validated, delay, quality)

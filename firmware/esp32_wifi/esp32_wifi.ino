@@ -7,7 +7,7 @@
 #include <DallasTemperature.h>
 #include <math.h>
 
-#define SELFTEST_SINE 0   // 1 = send 1 kHz sine instead of mic (no mic needed)
+#define SELFTEST_SINE 0 // 1 = send 1 kHz sine instead of mic (no mic needed)
 
 // Wi-Fi Access Point credentials
 static const char *WIFI_SSID = "AcoustiWell-AP";

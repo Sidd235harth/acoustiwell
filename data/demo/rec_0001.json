@@ -1,0 +1,11 @@
+{
+  "id": "rec_0001",
+  "wav": "rec_0001.wav",
+  "sample_rate": 16000,
+  "temp_c": 26.0,
+  "true_depth_m": null,
+  "location": "demo_site_a",
+  "noise_condition": "quiet",
+  "source": "synthetic",
+  "notes": "Quiet borewell drop; snr_db=28.0; noise=white; seed=9101; echo_atten=0.58; echo1_snr_db=21.4"
+}
