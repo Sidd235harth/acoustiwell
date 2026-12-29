@@ -17,3 +17,4 @@ include = ["borewell*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+package-mode = false
