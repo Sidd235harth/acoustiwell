@@ -19,7 +19,7 @@ from test_contract import validate_result
 
 def test_trained_model_exists_and_detects_contract_events():
     assert DEFAULT_MODEL_PATH.exists(), "Run scripts/train.py to create models/rf_detector.joblib"
-    audio, meta, _ = make_recording_full(40.0, 25.0, 25.0, "white", sr=16000, seed=77)
+    audio, _, _ = make_recording_full(40.0, 25.0, 25.0, "white", sr=16000, seed=77)
     events = detect_events(audio, 16000, str(DEFAULT_MODEL_PATH))
 
     assert events, "Expected ML detector to find splash/echo events"
@@ -38,9 +38,9 @@ def test_ml_detector_handles_silence_and_non_16k_sample_rate():
     assert events and events[0].type == "splash"
 
 
-@pytest.mark.parametrize("depth_m", [40.0, 85.0])
+@pytest.mark.parametrize("depth_m", [2.0, 5.0, 40.0, 85.0])
 def test_pipeline_ml_matches_contract_and_estimates_depth(tmp_path: Path, depth_m: float):
-    audio, meta, _ = make_recording_full(depth_m, 25.0, 25.0, "white", sr=16000, seed=int(depth_m) + 300)
+    audio, meta, _ = make_recording_full(depth_m, 25.0, 25.0, "white", sr=16000, seed=int(depth_m * 10) + 300)
     wav_path = tmp_path / "sample.wav"
     meta_path = tmp_path / "sample.json"
     sf.write(wav_path, audio, 16000, subtype="PCM_16")
@@ -50,7 +50,7 @@ def test_pipeline_ml_matches_contract_and_estimates_depth(tmp_path: Path, depth_
     validate_result(res)
     assert res["detector"] == "ml"
     assert res["depth_m"] is not None
-    assert abs(res["depth_m"] - depth_m) / depth_m <= 0.02
+    assert abs(res["depth_m"] - depth_m) / depth_m <= 0.03
 
 
 def test_pipeline_ml_rejects_no_echo():

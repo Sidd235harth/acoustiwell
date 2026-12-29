@@ -142,12 +142,15 @@ def save_recording_pair(
     location: str,
     noise_condition: str,
     notes: str = "",
+    extra_meta: dict[str, Any] | None = None,
 ) -> tuple[Path, Path, dict[str, Any]]:
     """Save a mono 16 kHz PCM WAV and contract metadata JSON in out_dir."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     rec_id = next_recording_id(out)
     meta = build_raw_meta(rec_id, temp_c, true_depth_m, location, noise_condition, notes)
+    if extra_meta:
+        meta.update(extra_meta)
     wav_path = out / meta["wav"]
     meta_path = out / f"{rec_id}.json"
     sf.write(wav_path, np.asarray(audio_int16, dtype=np.int16), SR, subtype="PCM_16")
@@ -187,6 +190,7 @@ class BasePacketStream:
         self._capture_got = 0
         self._capture_manual = False
         self._capture_max_samples = 0
+        self._capture_release_sample: int | None = None
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -216,6 +220,7 @@ class BasePacketStream:
         with self._lock:
             self._capture_chunks = []
             self._capture_got = 0
+            self._capture_release_sample = None
             if duration_s is None:
                 self._capture_manual = True
                 self._capture_target = 0
@@ -225,6 +230,31 @@ class BasePacketStream:
                 self._capture_target = int(round(duration_s * SR))
                 self._capture_max_samples = self._capture_target
 
+    def mark_release(self) -> float | None:
+        """Record the exact captured sample index when the stone is released."""
+        with self._lock:
+            if not (self._capture_manual or self._capture_target > 0):
+                return None
+            self._capture_release_sample = self._capture_got
+            return self._capture_release_sample / SR
+
+    def release_time_s(self) -> float | None:
+        """Return the marked stone-release offset in seconds within the current capture."""
+        with self._lock:
+            if self._capture_release_sample is None:
+                return None
+            return self._capture_release_sample / SR
+
+    def capture_snapshot(self) -> tuple[np.ndarray, int | None]:
+        """Return a copy of the currently captured audio and marked release sample index."""
+        with self._lock:
+            audio = (
+                np.concatenate(self._capture_chunks).astype(np.int16)
+                if self._capture_chunks
+                else np.empty(0, dtype=np.int16)
+            )
+            return audio, self._capture_release_sample
+
     def cancel_capture(self) -> None:
         """Abort any active fixed-duration or manual capture."""
         with self._lock:
@@ -233,6 +263,7 @@ class BasePacketStream:
             self._capture_got = 0
             self._capture_manual = False
             self._capture_max_samples = 0
+            self._capture_release_sample = None
 
     def stop_capture(self) -> np.ndarray:
         """Stop an active manual/fixed capture and return all collected int16 samples."""
@@ -247,6 +278,7 @@ class BasePacketStream:
             self._capture_got = 0
             self._capture_manual = False
             self._capture_max_samples = 0
+            self._capture_release_sample = None
             return audio
 
     def take_capture(self) -> np.ndarray | None:
@@ -259,6 +291,7 @@ class BasePacketStream:
             self._capture_target = 0
             self._capture_got = 0
             self._capture_max_samples = 0
+            self._capture_release_sample = None
             return audio
 
     def snapshot_last(self, duration_s: float = 10.0) -> np.ndarray | None:

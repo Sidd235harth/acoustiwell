@@ -45,8 +45,14 @@ def detect_events_with_info(x: np.ndarray, sr: int, **cfg: Any) -> tuple[list[Ev
 
     baseline = median_filter(energy, size=max(3, int(0.2 * sr / frame) | 1), mode="nearest")
     residual = np.maximum(energy - baseline, 0)
-    med = float(np.median(residual))
-    mad = float(np.median(np.abs(residual - med)))
+    min_splash_t_s = cfg.get("min_splash_t_s")
+    if min_splash_t_s is not None:
+        min_f = max(0, int(float(min_splash_t_s) * sr / frame))
+        stat_slice = residual[min_f:] if residual.size - min_f >= 25 else residual
+    else:
+        stat_slice = residual
+    med = float(np.median(stat_slice))
+    mad = float(np.median(np.abs(stat_slice - med)))
     threshold = max(info["threshold_floor"], med + 5.0 * 1.4826 * mad)
     info["baseline_median"] = round(med, 6)
     info["mad"] = round(mad, 6)
@@ -66,15 +72,40 @@ def detect_events_with_info(x: np.ndarray, sr: int, **cfg: Any) -> tuple[list[Ev
         return [], info
 
     peaks = [max(float(np.max(residual[a:b + 1])), 0.0) for a, b in groups]
-    scale = max(max(peaks), 1e-12)
-    splash_idx = int(np.argmax(peaks))
+    peak_times = [(a + int(np.argmax(residual[a:b + 1]))) * frame / sr for a, b in groups]
+    if min_splash_t_s is not None:
+        min_t = float(min_splash_t_s)
+        eligible = [i for i, t_s in enumerate(peak_times) if t_s >= min_t]
+        if not eligible:
+            info["raw_candidates"] = [
+                {
+                    "role": "pre_arm",
+                    "t_s": round(float(t_s), 6),
+                    "residual_rms": round(float(peak_val), 6),
+                    "strength": round(float(min(1.0, peak_val / max(max(peaks), 1e-12))), 4),
+                }
+                for t_s, peak_val in zip(peak_times, peaks)
+            ]
+            return [], info
+        splash_idx = max(eligible, key=lambda i: peaks[i])
+        scale = max(max(peaks[i] for i in eligible), 1e-12)
+    else:
+        min_t = None
+        splash_idx = int(np.argmax(peaks))
+        scale = max(max(peaks), 1e-12)
 
     raw_candidates: list[dict[str, Any]] = []
     events: list[Event] = []
-    for i, ((a, b), peak_val) in enumerate(zip(groups, peaks)):
-        t_s = (a + int(np.argmax(residual[a:b + 1]))) * frame / sr
+    for i, (t_s, peak_val) in enumerate(zip(peak_times, peaks)):
         strength = min(1.0, peak_val / scale)
-        role = "splash" if i == splash_idx else ("pre_splash" if i < splash_idx else "echo_candidate")
+        if i == splash_idx:
+            role = "splash"
+        elif min_t is not None and t_s < min_t:
+            role = "pre_arm"
+        elif i < splash_idx:
+            role = "pre_splash"
+        else:
+            role = "echo_candidate"
         raw_candidates.append(
             {
                 "role": role,

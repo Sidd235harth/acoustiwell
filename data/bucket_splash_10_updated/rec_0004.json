@@ -1,0 +1,11 @@
+{
+  "id": "rec_0004",
+  "wav": "rec_0004.wav",
+  "sample_rate": 16000,
+  "temp_c": 29.0519219428918,
+  "true_depth_m": null,
+  "location": "engine_pump_well_1",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "bucket_splash_demo_v2; three echoes; faint disturbance; source=rec_0001"
+}

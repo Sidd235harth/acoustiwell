@@ -21,7 +21,11 @@ from borewell.dataset import (  # noqa: E402
     list_recordings,
     split_recordings,
 )
-from borewell.detect_ml import RandomForestEnsemble, detect_events_from_bundle  # noqa: E402
+from borewell.detect_ml import (  # noqa: E402
+    RandomForestEnsemble,
+    cache_event_probabilities,
+    detect_events_from_bundle,
+)
 from borewell.features import FEATURE_NAMES, frame_times, mfcc_flux_features, prepare  # noqa: E402
 from borewell.io import load_wav  # noqa: E402
 from borewell.pipeline import analyze_detailed  # noqa: E402
@@ -93,37 +97,40 @@ def _event_f1(pred_times: list[float], truth_times: list[float], tol_s: float = 
 def _tune_thresholds(
     model: RandomForestEnsemble,
     val_recs: list[dict],
-) -> tuple[float, float, float]:
+) -> tuple[float, float, float, float]:
     """Sweep splash & echo probability thresholds on validation recordings for best event F1."""
-    cached: list[tuple[np.ndarray, int, list[float]]] = []
+    cached: list[tuple[np.ndarray, int, list[float], dict[str, Any]]] = []
     for rec in val_recs:
         audio, sr = load_wav(rec["wav"])
         labels = json.loads(Path(rec["labels"]).read_text(encoding="utf-8"))["events"]
-        truth = [float(e["t_s"]) for e in labels]
-        cached.append((audio, sr, truth))
+        truth = [float(e["t_s"]) for e in labels if e["type"] in {"splash", "echo"}]
+        cached.append((audio, sr, truth, cache_event_probabilities(audio, sr, model)))
 
     best_score = -1.0
     best_splash = 0.35
     best_echo = 0.30
-    for sp_th in (0.25, 0.35, 0.45, 0.55):
-        for ec_th in (0.20, 0.25, 0.30, 0.35, 0.45, 0.55):
-            bundle = {
-                "model": model,
-                "splash_threshold": sp_th,
-                "echo_threshold": ec_th,
-                "min_gap_s": 0.025,
-            }
-            scores = []
-            for audio, sr, truth in cached:
-                events, _ = detect_events_from_bundle(audio, sr, bundle)
-                pred_times = [ev.t_s for ev in events]
-                scores.append(_event_f1(pred_times, truth))
-            mean_f1 = float(np.mean(scores))
-            if mean_f1 > best_score:
-                best_score = mean_f1
-                best_splash = sp_th
-                best_echo = ec_th
-    return best_splash, best_echo, best_score
+    best_gap = 0.025
+    for sp_th in (0.20, 0.30, 0.40, 0.50):
+        for ec_th in (0.15, 0.20, 0.25, 0.30, 0.35, 0.45, 0.55):
+            for min_gap_s in (0.015, 0.025, 0.05):
+                bundle = {
+                    "model": model,
+                    "splash_threshold": sp_th,
+                    "echo_threshold": ec_th,
+                    "min_gap_s": min_gap_s,
+                }
+                scores = []
+                for audio, sr, truth, event_cache in cached:
+                    events, _ = detect_events_from_bundle(audio, sr, bundle, cache=event_cache)
+                    pred_times = [ev.t_s for ev in events]
+                    scores.append(_event_f1(pred_times, truth))
+                mean_f1 = float(np.mean(scores))
+                if mean_f1 > best_score:
+                    best_score = mean_f1
+                    best_splash = sp_th
+                    best_echo = ec_th
+                    best_gap = min_gap_s
+    return best_splash, best_echo, best_gap, best_score
 
 
 def evaluate_detector_on_split(
@@ -137,7 +144,7 @@ def evaluate_detector_on_split(
         audio, sr = load_wav(rec["wav"])
         meta = dict(rec["meta"])
         labels = json.loads(Path(rec["labels"]).read_text(encoding="utf-8"))["events"]
-        truth_times = [float(e["t_s"]) for e in labels]
+        truth_times = [float(e["t_s"]) for e in labels if e["type"] in {"splash", "echo"}]
         has_echo_truth = any(e["type"] == "echo" for e in labels)
 
         detailed = analyze_detailed(
@@ -207,7 +214,7 @@ def train_and_evaluate(
         random_state=seed,
     )
     rf_val.fit(X_fit, y_fit)
-    splash_th, echo_th, val_f1 = _tune_thresholds(rf_val, val_recs)
+    splash_th, echo_th, min_gap_s, val_f1 = _tune_thresholds(rf_val, val_recs)
 
     # Refit final model on the full training split with tuned thresholds
     X_train, y_train = _build_training_arrays(train_all, ignore_ambiguous=True)
@@ -227,7 +234,7 @@ def train_and_evaluate(
         "classes": CLASSES,
         "splash_threshold": splash_th,
         "echo_threshold": echo_th,
-        "min_gap_s": 0.025,
+        "min_gap_s": min_gap_s,
         "metadata": {
             "trained_at": datetime.now(timezone.utc).isoformat(),
             "sources": list(sources),
@@ -262,6 +269,7 @@ def train_and_evaluate(
         "compare_path": str(compare_out),
         "splash_threshold": splash_th,
         "echo_threshold": echo_th,
+        "min_gap_s": min_gap_s,
         "val_event_f1": val_f1,
         "summary": summary,
         "df": df,
@@ -285,7 +293,11 @@ def main() -> None:
         compare_out=args.out_compare,
         seed=args.seed,
     )
-    print(f"Saved model to {out['model_path']} (splash_th={out['splash_threshold']}, echo_th={out['echo_threshold']}, val_f1={out['val_event_f1']:.3f})")
+    print(
+        f"Saved model to {out['model_path']} "
+        f"(splash_th={out['splash_threshold']}, echo_th={out['echo_threshold']}, "
+        f"min_gap_s={out['min_gap_s']}, val_f1={out['val_event_f1']:.3f})"
+    )
     print(f"Saved comparison CSV to {out['compare_path']}")
     print("\nHeld-out test summary:")
     print(out["summary"].to_string(index=False))

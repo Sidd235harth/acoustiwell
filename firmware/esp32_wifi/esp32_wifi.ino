@@ -16,8 +16,8 @@ static const IPAddress AP_IP(192, 168, 4, 1);
 static const IPAddress AP_GW(192, 168, 4, 1);
 static const IPAddress AP_MASK(255, 255, 255, 0);
 
-// Sensor pins (PIN_SD = 33 matches your wiring; change to 22 if wired per docs/wiring.md)
-static const int PIN_SCK = 26, PIN_WS = 25, PIN_SD = 33, PIN_OW = 4;
+// Sensor pins match docs/wiring.md and the USB-serial sketch.
+static const int PIN_SCK = 26, PIN_WS = 25, PIN_SD = 22, PIN_OW = 4;
 
 static const uint32_t SAMPLE_RATE = 16000;
 static const size_t FRAME = 256;                         // samples per packet (16 ms)
@@ -25,7 +25,7 @@ static const uint32_t SETTLE_SAMPLES = SAMPLE_RATE / 2;  // discard 500 ms on bo
 static const i2s_port_t I2S_PORT = I2S_NUM_0;
 
 static const size_t MAX_PKT_BYTES = 5 + FRAME * sizeof(int16_t);
-static const size_t TX_QUEUE_LEN = 48;                   // ~768 ms jitter buffer
+static const size_t TX_QUEUE_LEN = 12;                   // ~192 ms jitter buffer to keep live drop timing low-latency
 
 struct PacketMsg {
   uint16_t len;
@@ -55,14 +55,15 @@ static void enqueuePacket(uint8_t type, const void *payload, uint16_t payloadLen
 
 static bool writeAll(WiFiClient &client, const uint8_t *buf, size_t len) {
   size_t sent = 0;
+  int retries = 0;
   while (sent < len && client.connected()) {
     size_t n = client.write(buf + sent, len - sent);
     if (n == 0) {
-      delay(1);
-      if (!client.connected()) return false;
-      n = client.write(buf + sent, len - sent);
-      if (n == 0) return false;
+      if (++retries > 75 || !client.connected()) return false;
+      delay(2);
+      continue;
     }
+    retries = 0;
     sent += n;
   }
   return sent == len;

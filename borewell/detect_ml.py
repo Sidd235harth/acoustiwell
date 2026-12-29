@@ -123,13 +123,29 @@ def _refine_peak_time(
     return round(float(sample_idx / SR), 6)
 
 
+def cache_event_probabilities(x: np.ndarray, sr: int, model: RandomForestEnsemble) -> dict[str, Any]:
+    """Prepare one recording and cache its frame probabilities for threshold sweeps."""
+    audio_16k = _to_mono_16k(x, sr)
+    prepared = prepare(audio_16k, SR)
+    feats = mfcc_flux_features(prepared, SR)
+    return {
+        "audio_16k": audio_16k,
+        "prepared": prepared,
+        "times": frame_times(len(feats), SR, win=WIN, hop=HOP),
+        "probs": model.predict_proba(feats) if len(feats) else np.empty((0, len(model.classes_))),
+    }
+
+
 def detect_events_from_bundle(
     x: np.ndarray,
     sr: int,
     bundle: dict[str, Any],
+    *,
+    cache: dict[str, Any] | None = None,
+    min_splash_t_s: float | None = None,
 ) -> tuple[list[Event], dict[str, Any]]:
     """Run ML frame classification using an already-loaded model bundle and return events + info."""
-    audio_16k = _to_mono_16k(x, sr)
+    audio_16k = _to_mono_16k(x, sr) if cache is None else cache["audio_16k"]
     raw_peak = float(np.max(np.abs(audio_16k))) if audio_16k.size else 0.0
     raw_rms = float(np.sqrt(np.mean(audio_16k * audio_16k))) if audio_16k.size else 0.0
     splash_threshold = float(bundle.get("splash_threshold", 0.35))
@@ -156,29 +172,40 @@ def detect_events_from_bundle(
     if audio_16k.size < max(16, WIN) or raw_peak <= 1e-8:
         return [], info
 
-    prepared = prepare(audio_16k, SR)
+    prepared = prepare(audio_16k, SR) if cache is None else cache["prepared"]
     info["filtered_peak_amplitude"] = round(float(np.max(np.abs(prepared))), 6)
-    feats = mfcc_flux_features(prepared, SR)
-    if not len(feats):
-        return [], info
-
-    times = frame_times(len(feats), SR, win=WIN, hop=HOP)
-    model = bundle["model"]
-    probs = model.predict_proba(feats)
-    classes = list(model.classes_)
+    if cache is None:
+        feats = mfcc_flux_features(prepared, SR)
+        if not len(feats):
+            return [], info
+        times = frame_times(len(feats), SR, win=WIN, hop=HOP)
+        probs = bundle["model"].predict_proba(feats)
+    else:
+        times = cache["times"]
+        probs = cache["probs"]
+    classes = list(bundle["model"].classes_)
     splash_col = classes.index(1) if 1 in classes else None
     echo_col = classes.index(2) if 2 in classes else None
-    if splash_col is None or echo_col is None:
+    if splash_col is None:
         return [], info
 
     p_splash = probs[:, splash_col]
-    p_echo = probs[:, echo_col]
-    splash_frame = int(np.argmax(p_splash))
+    p_echo = probs[:, echo_col] if echo_col is not None else np.zeros(len(probs), dtype=np.float32)
+    time_offset_s = float(bundle.get("splash_time_offset_s", 0.0))
+    if min_splash_t_s is not None:
+        valid_mask = times >= (float(min_splash_t_s) - 0.032)
+        if not np.any(valid_mask):
+            return [], info
+        masked_splash = np.where(valid_mask, p_splash, -1.0)
+        splash_frame = int(np.argmax(masked_splash))
+    else:
+        splash_frame = int(np.argmax(p_splash))
     splash_prob = float(p_splash[splash_frame])
     if splash_prob < splash_threshold:
         return [], info
 
-    t_splash = _refine_peak_time(prepared, float(times[splash_frame]), min_t_s=0.0)
+    min_t = float(min_splash_t_s) if min_splash_t_s is not None else 0.0
+    t_splash = max(min_t, _refine_peak_time(prepared, float(times[splash_frame]), min_t_s=min_t) - time_offset_s)
     events: list[Event] = [Event("splash", t_splash, min(1.0, splash_prob))]
     raw_candidates: list[dict[str, Any]] = [
         {
@@ -219,10 +246,12 @@ def detect_events_with_info(
     x: np.ndarray,
     sr: int,
     model_path: str | Path,
+    *,
+    min_splash_t_s: float | None = None,
 ) -> tuple[list[Event], dict[str, Any]]:
     """Load model_path and return ML detected events plus diagnostic metadata."""
     bundle = load_model_bundle(model_path)
-    return detect_events_from_bundle(x, sr, bundle)
+    return detect_events_from_bundle(x, sr, bundle, min_splash_t_s=min_splash_t_s)
 
 
 def detect_events(x: np.ndarray, sr: int, model_path: str) -> list[Event]:

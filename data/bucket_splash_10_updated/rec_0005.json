@@ -1,0 +1,11 @@
+{
+  "id": "rec_0005",
+  "wav": "rec_0005.wav",
+  "sample_rate": 16000,
+  "temp_c": 29.41687518366964,
+  "true_depth_m": null,
+  "location": "courtyard_well_1",
+  "noise_condition": "crowd",
+  "source": "synthetic",
+  "notes": "bucket_splash_demo_v2; three echoes; faint disturbance; source=rec_0001"
+}

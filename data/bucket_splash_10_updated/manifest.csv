@@ -1,0 +1,11 @@
+id,location,noise,snr_db,splash_t_s,echo_count,disturbance
+rec_0001,highway_well_1,traffic,26.4,2.129131,3,faint
+rec_0002,pump_house_well_1,pump,27.7,1.147598,3,faint
+rec_0003,gusty_wind_well_1,pink,27.0,1.077982,3,faint
+rec_0004,engine_pump_well_1,pump,25.3,4.575114,3,faint
+rec_0005,courtyard_well_1,crowd,27.5,1.080724,3,faint
+rec_0006,highway_well_2,traffic,27.2,2.368381,3,faint
+rec_0007,pump_house_well_2,pump,25.6,4.772334,3,faint
+rec_0008,gusty_wind_well_2,pink,25.1,2.063272,3,faint
+rec_0009,engine_pump_well_2,pump,24.6,2.619299,3,faint
+rec_0010,courtyard_well_2,crowd,25.0,1.459839,3,faint

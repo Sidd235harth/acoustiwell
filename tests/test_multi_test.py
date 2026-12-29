@@ -227,3 +227,194 @@ def test_streamlit_start_stop_and_multi_drop_session(monkeypatch, tmp_path: Path
 
     next(b for b in at.button if b.key == "disconnect_esp32").click().run()
     assert not at.exception
+
+
+def test_live_stream_armed_release_and_splash_detection(monkeypatch, tmp_path: Path):
+    import borewell.live_serial as serial_mod
+    import borewell.live_wifi as wifi_mod
+    from borewell.live_wifi import LiveWiFiStream
+
+    header_only = b"HTTP/1.1 200 OK\r\n\r\n" + _encode_packet(T_TEMP, struct.pack("<f", 24.5))
+    # 0.8s quiet baseline before release, then 0.25s fall (~30 cm), then splash + 0.8s tail
+    pre_noise = np.round(40 * np.random.default_rng(1).standard_normal(int(0.8 * SR))).astype("<i2")
+    t_sp = np.arange(int(0.05 * SR)) / SR
+    splash = (0.6 * np.sin(2 * np.pi * 1000 * t_sp) * np.exp(-t_sp / 0.012) * 32767).astype("<i2")
+    post_buf = np.zeros(int(1.2 * SR), dtype="<i2")
+    fall_idx = int(0.25 * SR)
+    post_buf[fall_idx:fall_idx + splash.size] = splash
+
+    class _FakeArmSocket:
+        def __init__(self, initial: bytes) -> None:
+            self._data = bytearray(initial)
+            self._pos = 0
+            self.closed = False
+
+        def setsockopt(self, *_a) -> None:
+            pass
+
+        def settimeout(self, _t: float) -> None:
+            pass
+
+        def sendall(self, _d: bytes) -> None:
+            pass
+
+        def recv(self, n: int) -> bytes:
+            if self.closed:
+                return b""
+            if self._pos >= len(self._data):
+                time.sleep(0.01)
+                raise TimeoutError("timed out")
+            end = min(len(self._data), self._pos + min(65536, max(1, n)))
+            out = bytes(self._data[self._pos:end])
+            self._pos = end
+            return out
+
+        def shutdown(self, _h: int) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake = _FakeArmSocket(header_only)
+    real_save = serial_mod.save_recording_pair
+    monkeypatch.setattr(
+        wifi_mod,
+        "LiveWiFiStream",
+        lambda url, auto_reconnect=True: LiveWiFiStream(
+            url, buffer_s=15.0, skip_s=0.0, auto_reconnect=auto_reconnect, socket_factory=lambda *a, **kw: fake
+        ),
+    )
+    monkeypatch.setattr(
+        serial_mod,
+        "save_recording_pair",
+        lambda _out_dir, *args, **kwargs: real_save(tmp_path, *args, **kwargs),
+    )
+
+    app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    next(b for b in at.button if b.key == "connect_wifi_esp32").click().run()
+    next(b for b in at.button if b.key == "start_live_capture").click().run()
+
+    pre_pkts = b"".join(_encode_packet(T_AUDIO, pre_noise[i:i + 256].tobytes()) for i in range(0, pre_noise.size, 256))
+    fake._data.extend(pre_pkts)
+    stream = at.session_state["live_stream"]
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and stream.snapshot().capture_progress_s < 0.7:
+        time.sleep(0.02)
+
+    at.run()
+    next(b for b in at.button if b.key == "mark_stone_release").click().run()
+    post_pkts = b"".join(_encode_packet(T_AUDIO, post_buf[i:i + 256].tobytes()) for i in range(0, post_buf.size, 256))
+    fake._data.extend(post_pkts)
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and stream.snapshot().capture_progress_s < 1.9:
+        time.sleep(0.02)
+
+    at.run()
+    assert not at.exception
+    payload = at.session_state.get("live_analysis_payload")
+    assert payload is not None
+    assert payload["result"]["method"] == "freefall"
+    assert payload["result"]["depth_m"] == pytest.approx(0.30, abs=0.06)
+    depth_metric = next(m for m in at.metric if "Estimated depth" in m.label)
+    assert depth_metric.value.endswith(" cm")
+    temp_metric = next(m for m in at.metric if "Water temperature" in m.label)
+    assert "24.5" in temp_metric.value
+    # Verify drop_release_t_s persisted to metadata JSON on disk
+    saved_jsons = list(tmp_path.glob("rec_*.json"))
+    assert saved_jsons and "drop_release_t_s" in saved_jsons[0].read_text(encoding="utf-8")
+
+    next(b for b in at.button if b.key == "disconnect_esp32").click().run()
+
+
+def test_streamlit_acoustic_rim_tap_start_ignores_wifi_lag(monkeypatch, tmp_path: Path):
+    import borewell.live_serial as serial_mod
+    import borewell.live_wifi as wifi_mod
+    from borewell.live_wifi import LiveWiFiStream
+
+    header_only = b"HTTP/1.1 200 OK\r\n\r\n" + _encode_packet(T_TEMP, struct.pack("<f", 25.0))
+    rng = np.random.default_rng(19)
+    buf = np.round(45 * rng.standard_normal(int(2.4 * SR))).astype(np.int32)
+    t_tap = np.arange(int(0.02 * SR)) / SR
+    tap = np.round(0.22 * np.sin(2 * np.pi * 1750 * t_tap) * np.exp(-t_tap / 0.004) * 32767).astype(np.int32)
+    t_sp = np.arange(int(0.06 * SR)) / SR
+    splash = np.round(0.75 * np.sin(2 * np.pi * 680 * t_sp) * np.exp(-t_sp / 0.016) * 32767).astype(np.int32)
+    # Place tap at 0.80 s and splash at 1.046 s (dt = 246 ms -> ~29.5 cm)
+    buf[int(0.80 * SR):int(0.80 * SR) + tap.size] += tap
+    buf[int(1.046 * SR):int(1.046 * SR) + splash.size] += splash
+    pcm = np.clip(buf, -32768, 32767).astype("<i2")
+
+    class _FakeTapSocket:
+        def __init__(self, initial: bytes) -> None:
+            self._data = bytearray(initial)
+            self._pos = 0
+            self.closed = False
+
+        def setsockopt(self, *_a) -> None:
+            pass
+
+        def settimeout(self, _t: float) -> None:
+            pass
+
+        def sendall(self, _d: bytes) -> None:
+            pass
+
+        def recv(self, n: int) -> bytes:
+            if self.closed:
+                return b""
+            if self._pos >= len(self._data):
+                time.sleep(0.01)
+                raise TimeoutError("timed out")
+            end = min(len(self._data), self._pos + min(65536, max(1, n)))
+            out = bytes(self._data[self._pos:end])
+            self._pos = end
+            return out
+
+        def shutdown(self, _h: int) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    fake = _FakeTapSocket(header_only)
+    real_save = serial_mod.save_recording_pair
+    monkeypatch.setattr(
+        wifi_mod,
+        "LiveWiFiStream",
+        lambda url, auto_reconnect=True: LiveWiFiStream(
+            url, buffer_s=15.0, skip_s=0.0, auto_reconnect=auto_reconnect, socket_factory=lambda *a, **kw: fake
+        ),
+    )
+    monkeypatch.setattr(
+        serial_mod,
+        "save_recording_pair",
+        lambda _out_dir, *args, **kwargs: real_save(tmp_path, *args, **kwargs),
+    )
+
+    app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    next(b for b in at.button if b.key == "connect_wifi_esp32").click().run()
+    next(c for c in at.checkbox if c.key == "live_acoustic_tap_mode").check().run()
+    next(b for b in at.button if b.key == "start_live_capture").click().run()
+
+    pkts = b"".join(_encode_packet(T_AUDIO, pcm[i:i + 256].tobytes()) for i in range(0, pcm.size, 256))
+    fake._data.extend(pkts)
+    stream = at.session_state["live_stream"]
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline and stream.snapshot().capture_progress_s < 2.3:
+        time.sleep(0.02)
+
+    # Without ever pressing Release Stone, auto-stop detects tap -> splash and solves ~29.5 cm
+    at.run()
+    assert not at.exception
+    payload = at.session_state.get("live_analysis_payload")
+    assert payload is not None
+    assert payload["result"]["method"] == "freefall"
+    assert payload["result"]["depth_m"] == pytest.approx(0.295, abs=0.03)
+    saved_jsons = list(tmp_path.glob("rec_*.json"))
+    saved_txt = saved_jsons[0].read_text(encoding="utf-8")
+    assert '"release_mode": "acoustic_tap"' in saved_txt and "drop_release_t_s" in saved_txt
+
+    next(b for b in at.button if b.key == "disconnect_esp32").click().run()

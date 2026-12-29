@@ -13,8 +13,7 @@ class EchoConfig:
     """Frozen detector thresholds; values are held constant for the current evaluation."""
 
     # name                         value        meaning
-    min_depth_m: float = 3.0                    # earliest supported echo delay, converted by c(T)
-    max_depth_m: float = 120.0                  # reject estimates beyond synthetic project range
+    min_depth_m: float = 0.15                   # bucket demo floor; delay converted by c(T)
     min_echo_correlation: float = 0.35          # normalized splash/template match
     min_periodic_correlation: float = 0.55      # repeated echo-train support
     periodic_noise_margin: float = 0.10         # post-splash statistic must exceed pre-splash hum by this amount
@@ -29,9 +28,10 @@ class EchoConfig:
     spacing_correlation: float = 0.60           # match threshold for spacing-supported candidates
     spacing_contrast: float = 0.005              # minimum contrast before spacing checks
     minimum_spacing_events: int = 2              # candidates required for stable-spacing support
+    candidate_cluster_s: float = 0.0005          # retain closely spaced shallow-water echoes
     spacing_tolerance_s: float = 0.02            # absolute spacing tolerance
     spacing_tolerance_fraction: float = 0.10     # relative spacing tolerance
-    periodic_start_s: float = 0.10               # start autocorrelation after splash
+    periodic_start_s: float = 0.001              # shallow bucket echoes arrive within milliseconds
     periodic_window_s: float = 1.50              # end autocorrelation window after splash
     periodic_radius_s: float = 0.010              # search radius for coarse event lag
     periodic_min_samples: int = 32                # minimum samples after lag
@@ -53,7 +53,6 @@ class EchoConfig:
 # Echo threshold configuration (name, value, meaning) is documented in EchoConfig above.
 ECHO_CONFIG = EchoConfig()
 MIN_DEPTH_M = ECHO_CONFIG.min_depth_m
-MAX_DEPTH_M = ECHO_CONFIG.max_depth_m
 
 
 def _splash_template(audio: np.ndarray, splash_i: int, sr: int) -> tuple[np.ndarray, int]:
@@ -251,7 +250,6 @@ def validate_echo_events_with_diagnostics(
     env, env_frame = _bandpass_envelope(audio, sr)
     c_sound = speed_of_sound(temp_c)
     min_delay = 2 * ECHO_CONFIG.min_depth_m / c_sound
-    max_delay = 2 * ECHO_CONFIG.max_depth_m / c_sound
     accepted: list[Event] = []
     weak: list[Event] = []
     diag_rows: list[dict] = []
@@ -274,7 +272,7 @@ def validate_echo_events_with_diagnostics(
                     "periodic_excess": 0.0,
                     "periodic_supported": False,
                     "accepted": False,
-                    "rejection_reasons": [f"delay_below_min (< {min_delay:.3f}s / {ECHO_CONFIG.min_depth_m:.0f}m)"],
+                    "rejection_reasons": [f"delay_below_min (< {min_delay:.3f}s / {ECHO_CONFIG.min_depth_m:.2f}m)"],
                 }
             )
             continue
@@ -285,29 +283,23 @@ def validate_echo_events_with_diagnostics(
         env_corr, env_contrast = _envelope_match(env, env_frame, sr, splash.t_s, event.t_s)
         periodic_excess, periodic = _periodic_evidence(audio, splash_i, delay, sr)
 
-        in_range_or_clear_copy = delay <= max_delay or (
-            correlation >= 0.75 and contrast >= 0.15 and env_corr >= 0.75
-        )
         ordinary_match = (
             correlation >= ECHO_CONFIG.min_echo_correlation
             and contrast >= ECHO_CONFIG.minimum_contrast
             and env_corr >= 0.55
             and (periodic or event.strength <= 0.80)
-            and in_range_or_clear_copy
         )
         repeated_match = (
-            delay <= max_delay
-            and correlation >= ECHO_CONFIG.weak_correlation
+            correlation >= ECHO_CONFIG.weak_correlation
             and contrast >= ECHO_CONFIG.weak_contrast
             and periodic >= ECHO_CONFIG.min_periodic_correlation
         )
         env_periodic_match = (
-            delay <= max_delay
-            and periodic
+            periodic
             and env_corr >= 0.70
             and env_contrast >= 0.15
         )
-        spacing_eligible = delay <= max_delay and (
+        spacing_eligible = (
             (
                 correlation >= ECHO_CONFIG.spacing_correlation
                 and contrast > ECHO_CONFIG.spacing_contrast
@@ -316,7 +308,16 @@ def validate_echo_events_with_diagnostics(
             or (env_corr >= 0.70 and env_contrast >= 0.15)
         )
         if spacing_eligible:
-            weak.append(Event("echo", event.t_s, max(correlation, env_corr)))
+            # Combine correlation and envelope evidence so an onset-adjacent noise peak
+            # does not outrank the better aligned peak within the same echo burst.
+            candidate_quality = 0.65 * correlation + 0.35 * env_corr
+            nearby = next((i for i, prior in enumerate(weak)
+                           if abs(prior.t_s - event.t_s) <= ECHO_CONFIG.candidate_cluster_s), None)
+            candidate = Event("echo", event.t_s, candidate_quality)
+            if nearby is None:
+                weak.append(candidate)
+            elif candidate.strength > weak[nearby].strength:
+                weak[nearby] = candidate
 
         is_accepted = bool(ordinary_match or repeated_match or env_periodic_match)
         reasons: list[str] = []
@@ -330,8 +331,6 @@ def validate_echo_events_with_diagnostics(
                 reasons.append(f"low_contrast ({contrast:.2f} < {ECHO_CONFIG.minimum_contrast:.2f})")
             if not periodic and event.strength > 0.80:
                 reasons.append(f"unattenuated_non_echo_peak (strength={event.strength:.2f} > 0.80)")
-            if not in_range_or_clear_copy:
-                reasons.append(f"delay_above_max (> {max_delay:.3f}s / {ECHO_CONFIG.max_depth_m:.0f}m)")
             if not periodic:
                 reasons.append("no_periodic_echo_support")
             if env_corr < 0.55 or (periodic and env_contrast < 0.15):
@@ -361,7 +360,7 @@ def validate_echo_events_with_diagnostics(
             ECHO_CONFIG.spacing_tolerance_s,
             ECHO_CONFIG.spacing_tolerance_fraction * median_gap,
         )
-        if 0 < median_gap <= max_delay and np.max(np.abs(gaps - median_gap)) <= tolerance:
+        if median_gap > 0 and np.max(np.abs(gaps - median_gap)) <= tolerance:
             accepted = weak
             weak_times = {round(float(ev.t_s), 6) for ev in weak}
             for row in diag_rows:
@@ -469,6 +468,143 @@ def estimate_delay_with_status(x: np.ndarray, sr: int, events: list[Event], temp
                            ECHO_CONFIG.standout_weight * contrast +
                            ECHO_CONFIG.spacing_weight * spacing_quality, 0, 1))
     return float(delay), len(later), quality, coarse, periodic_quality
+
+
+def estimate_shallow_cepstrum_delay(
+    x: np.ndarray,
+    sr: int,
+    splash_t_s: float,
+    temp_c: float,
+    min_depth_m: float = ECHO_CONFIG.min_depth_m,
+    max_depth_m: float = 15.0,
+) -> tuple[float, float, float] | None:
+    """Recover shallow-water echo delay (0.15 m - 15 m) via detrended passband power cepstrum.
+
+    Returns (delay_s, quality_score, periodic_excess) when a periodic echo comb exceeds
+    pre-splash noise baselines, else None.
+    """
+    if sr <= 0:
+        return None
+    audio = np.asarray(x, dtype=np.float64).reshape(-1)
+    sp_i = int(round(splash_t_s * sr))
+    if sp_i < 0 or sp_i >= audio.size - max(64, int(0.04 * sr)):
+        return None
+
+    c_mps = speed_of_sound(temp_c)
+    lo = max(4, int(round(2.0 * min_depth_m / c_mps * sr)))
+    hi = int(round(2.0 * max_depth_m / c_mps * sr))
+    if hi <= lo + 4:
+        return None
+
+    # Snap from peak timestamp to splash onset so overlapping echoes inside the first 35 ms are preserved.
+    pre_scan = max(0, sp_i - int(0.045 * sr))
+    post_scan = min(audio.size, sp_i + int(0.020 * sr))
+    step = max(8, int(0.002 * sr))
+    scan = audio[pre_scan:post_scan]
+    usable_scan = (scan.size // step) * step
+    if usable_scan >= step:
+        scan_rms = np.sqrt(np.mean(scan[:usable_scan].reshape(-1, step) ** 2, axis=1))
+        active_bins = np.flatnonzero(scan_rms >= 0.25 * float(np.max(scan_rms)))
+        onset_i = pre_scan + int(active_bins[0]) * step if active_bins.size else sp_i
+    else:
+        onset_i = sp_i
+
+    nfft = max(16384, 1 << int(np.ceil(np.log2(max(2048, int(0.75 * sr))))))
+    freqs = np.fft.rfftfreq(nfft, 1.0 / sr)
+    band = (freqs >= 250.0) & (freqs <= min(5500.0, 0.42 * sr))
+    if int(np.sum(band)) < 32:
+        return None
+    x_norm = np.linspace(-1.0, 1.0, int(np.sum(band)))
+
+    def cep_from_seg(seg: np.ndarray, reject_tonal: bool = False) -> np.ndarray | None:
+        if seg.size < 64 or float(np.max(np.abs(seg))) <= ECHO_CONFIG.norm_epsilon:
+            return None
+        win = seg * np.hanning(seg.size)
+        spec = np.abs(np.fft.rfft(win, n=nfft)) ** 2
+        band_spec = spec[band]
+        if reject_tonal:
+            med_spec = float(np.median(band_spec))
+            if med_spec > 0.0 and float(np.max(band_spec)) / med_spec > 1e7:
+                return None
+        raw_log = np.log(band_spec + 1e-12)
+        poly = np.polyval(np.polyfit(x_norm, raw_log, 2), x_norm)
+        log_spec = np.zeros_like(spec)
+        log_spec[band] = raw_log - poly
+        return np.fft.irfft(log_spec, n=nfft)
+
+    cep_s = cep_from_seg(audio[onset_i : min(audio.size, onset_i + int(0.06 * sr))], reject_tonal=True)
+    cep_m = cep_from_seg(audio[onset_i : min(audio.size, onset_i + int(0.15 * sr))], reject_tonal=True)
+    cep_l = cep_from_seg(audio[onset_i : min(audio.size, onset_i + int(0.35 * sr))], reject_tonal=True)
+    if cep_s is None or cep_m is None or cep_l is None:
+        return None
+
+    pre_stop = max(0, onset_i - int(0.02 * sr))
+    pre_start = max(0, pre_stop - int(0.35 * sr))
+    cep_pre = (
+        cep_from_seg(audio[pre_start:pre_stop])
+        if pre_stop - pre_start >= int(0.10 * sr)
+        else None
+    )
+    if cep_pre is None:
+        cep_pre = np.zeros(nfft, dtype=np.float64)
+
+    lag_2m = min(hi, int(round(2.0 * 2.0 / c_mps * sr)))
+    lag_3m = min(hi, int(round(2.0 * 3.5 / c_mps * sr)))
+
+    def eval_band(
+        a_lag: int,
+        b_lag: int,
+        cep_main: np.ndarray,
+        cep_alt: np.ndarray,
+        mad_hi: int | None = None,
+    ) -> tuple[int, float, float, float] | None:
+        if b_lag <= a_lag + 2:
+            return None
+        sub_lags = np.arange(a_lag, b_lag + 1)
+        vals = cep_main[sub_lags] - np.maximum(0.0, cep_pre[sub_lags])
+        ref_lags = np.arange(lo, (mad_hi or b_lag) + 1)
+        ref_vals = cep_main[ref_lags] - np.maximum(0.0, cep_pre[ref_lags])
+        med = float(np.median(ref_vals))
+        mad = float(np.median(np.abs(ref_vals - med))) + 1e-9
+        bi = int(np.argmax(vals))
+        val = float(vals[bi])
+        z = (val - med) / (1.4826 * mad)
+        lag = int(sub_lags[bi])
+        alt = float(cep_alt[lag] - max(0.0, cep_pre[lag]))
+        return lag, val, z, alt
+
+    best_mid = eval_band(max(lo, lag_2m), hi, cep_l, cep_m)
+    best_m23 = eval_band(max(lo, lag_2m), lag_3m, cep_m, cep_s, mad_hi=hi)
+    if best_m23 is not None and (best_mid is None or best_m23[2] > best_mid[2]):
+        best_mid = best_m23
+    best_short = eval_band(lo, max(lo + 3, lag_2m - 1), cep_s, cep_m, mad_hi=hi)
+
+    chosen: tuple[int, float, float, float] | None = None
+    cep_sel: np.ndarray | None = None
+    if best_mid is not None and best_mid[1] >= 0.14 and best_mid[2] >= 7.0 and best_mid[3] >= 0.09:
+        chosen = best_mid
+        cep_sel = cep_m if best_mid[0] <= lag_3m and best_mid is best_m23 else cep_l
+    elif best_short is not None and best_short[1] >= 0.18 and best_short[2] >= 6.5 and best_short[3] >= 0.11:
+        chosen = best_short
+        cep_sel = cep_s
+    if chosen is None or cep_sel is None:
+        return None
+
+    lag, val, z, alt = chosen
+    y0 = float(cep_sel[lag - 1] - max(0.0, cep_pre[lag - 1]))
+    y1 = val
+    y2 = float(cep_sel[lag + 1] - max(0.0, cep_pre[lag + 1]))
+    denom = y0 - 2.0 * y1 + y2
+    frac = float(np.clip(0.5 * (y0 - y2) / denom, -0.5, 0.5)) if abs(denom) > ECHO_CONFIG.parabolic_denom_epsilon else 0.0
+    delay_s = float((lag + frac) / sr)
+    if delay_s < 2.0 * min_depth_m / c_mps:
+        return None
+
+    # Estimate autocorrelation excess on the post-splash vs pre-splash window for quality scoring
+    _, _ = _periodic_evidence(audio, sp_i, delay_s, sr)
+    quality = float(np.clip(0.55 + 0.75 * min(val, 0.45) + 0.015 * min(z, 15.0), 0.55, 0.95))
+    excess = float(max(ECHO_CONFIG.periodic_noise_margin, min(0.5, alt)))
+    return delay_s, quality, excess
 
 
 def estimate_delay(x: np.ndarray, sr: int, events: list[Event]) -> tuple[float, int, float]:

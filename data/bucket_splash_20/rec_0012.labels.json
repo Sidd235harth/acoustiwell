@@ -1,0 +1,1 @@
+{"events": [{"type": "splash", "t_s": 2.036575}, {"type": "echo", "t_s": 2.3337, "echo_snr_db": 36.1}, {"type": "echo", "t_s": 2.630825, "echo_snr_db": 31.3}, {"type": "echo", "t_s": 2.92795, "echo_snr_db": 28.6}, {"type": "disturbance", "t_s": 1.174082, "level": "faint"}]}

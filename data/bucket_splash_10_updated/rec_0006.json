@@ -1,0 +1,11 @@
+{
+  "id": "rec_0006",
+  "wav": "rec_0006.wav",
+  "sample_rate": 16000,
+  "temp_c": 27.472861582040835,
+  "true_depth_m": null,
+  "location": "highway_well_2",
+  "noise_condition": "traffic",
+  "source": "synthetic",
+  "notes": "bucket_splash_demo_v2; three echoes; faint disturbance; source=rec_0001"
+}

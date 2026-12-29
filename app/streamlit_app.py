@@ -33,7 +33,8 @@ from borewell.live_wifi import (  # noqa: E402
     probe_wifi_status,
 )
 from borewell.multi_test import aggregate_trials, split_drop_segments  # noqa: E402
-from borewell.pipeline import analyze_detailed  # noqa: E402
+from borewell.pipeline import analyze_detailed, detect_acoustic_tap_and_splash  # noqa: E402
+from borewell.detect_threshold import detect_events_with_info as detect_threshold_with_info  # noqa: E402
 
 HISTORY_PATH = ROOT / "results" / "history.csv"
 COMPARE_PATH = ROOT / "results" / "compare.csv"
@@ -254,7 +255,7 @@ def _render_meta_pills(meta: dict, result: dict | None = None) -> None:
     temp = meta.get("temp_c")
     pairs.append(("Temp", f"{temp} °C" if temp is not None else "Missing (20 °C fallback)"))
     true_d = meta.get("true_depth_m")
-    pairs.append(("True depth", f"{float(true_d):.2f} m" if true_d is not None else "Unknown"))
+    pairs.append(("True depth", format_depth_m(float(true_d)) if true_d is not None else "Unknown"))
     if result is not None and result.get("depth_m") is not None and true_d is not None and float(true_d) > 0:
         err_pct = abs(float(result["depth_m"]) - float(true_d)) / float(true_d) * 100.0
         pairs.append(("Error", f"{err_pct:.2f}%"))
@@ -296,6 +297,54 @@ def _append_multi_test_trials(trials: list[dict]) -> None:
     st.session_state["multi_test_trials"] = existing
 
 
+def _splash_detected_after_release(
+    captured_i16: np.ndarray,
+    release_sample: int,
+    guard_s: float = 0.10,
+    echo_tail_s: float = 0.65,
+) -> float | None:
+    """Return splash timestamp (s) once a clear post-release splash + echo tail are captured."""
+    guard_i = release_sample + int(round(guard_s * SR))
+    if captured_i16.size <= guard_i + int(round((0.075 + echo_tail_s) * SR)):
+        return None
+    audio = np.clip(captured_i16.astype(np.float32) / 32768.0, -1.0, 1.0)
+    pre = audio[:max(1, release_sample)]
+    if pre.size >= int(0.10 * SR):
+        frame = int(0.05 * SR)
+        usable = (pre.size // frame) * frame
+        pre_rms = float(np.percentile(np.sqrt(np.mean(pre[:usable].reshape(-1, frame) ** 2, axis=1)), 25))
+    else:
+        pre_rms = 0.005
+    seg = audio[guard_i:]
+    if float(np.max(np.abs(seg))) < max(0.025, 3.5 * pre_rms):
+        return None
+    events, _ = detect_threshold_with_info(seg, SR)
+    splash = next((event for event in events if event.type == "splash"), None)
+    if splash is None:
+        return None
+    if seg.size / SR - splash.t_s < echo_tail_s:
+        return None
+    return float(guard_i / SR + splash.t_s)
+
+
+def _tap_splash_detected_after_arm(
+    captured_i16: np.ndarray,
+    guard_s: float = 0.45,
+    echo_tail_s: float = 0.60,
+) -> tuple[float, float] | None:
+    """Return (tap_t_s, splash_t_s) once tap, splash, and tail are all captured."""
+    if captured_i16.size <= int(round((guard_s + 0.175 + echo_tail_s) * SR)):
+        return None
+    audio = np.clip(captured_i16.astype(np.float32) / 32768.0, -1.0, 1.0)
+    pair = detect_acoustic_tap_and_splash(audio, SR, min_t_s=guard_s)
+    if pair is None:
+        return None
+    tap_t_s, splash_t_s = pair
+    if audio.size / SR - splash_t_s < echo_tail_s:
+        return None
+    return tap_t_s, splash_t_s
+
+
 def _finalize_live_audio(
     audio_int16: np.ndarray,
     live_temp_c: float | None,
@@ -308,9 +357,16 @@ def _finalize_live_audio(
     detector: str = "threshold",
     auto_split_drops: bool = True,
     auto_add_multi: bool = True,
+    drop_release_t_s: float | None = None,
+    release_mode: str | None = None,
 ) -> dict:
     """Save captured live audio + metadata to data/raw, analyze drop(s), and update multi-test."""
     used_temp = live_temp_c if live_temp_c is not None else manual_temp_c
+    audio_f32 = np.clip(audio_int16.astype(np.float32) / 32768.0, -1.0, 1.0)
+    if drop_release_t_s is None and release_mode == "acoustic_tap":
+        pair = detect_acoustic_tap_and_splash(audio_f32, SR)
+        if pair is not None:
+            drop_release_t_s = pair[0]
     note_parts = [f"transport={transport}"]
     if notes.strip():
         note_parts.append(notes.strip())
@@ -318,7 +374,16 @@ def _finalize_live_audio(
         note_parts.append(f"manual_temp_c={manual_temp_c:.1f}")
     elif live_temp_c is None:
         note_parts.append("temp_sensor=missing")
+    if release_mode:
+        note_parts.append(f"release_mode={release_mode}")
+    if drop_release_t_s is not None:
+        note_parts.append(f"drop_release_t_s={drop_release_t_s:.4f}")
     true_depth_m = float(true_depth_input) if true_depth_input > 0 else None
+    extra_meta: dict[str, object] = {}
+    if release_mode:
+        extra_meta["release_mode"] = release_mode
+    if drop_release_t_s is not None:
+        extra_meta["drop_release_t_s"] = round(float(drop_release_t_s), 6)
     wav_path, _, meta = save_recording_pair(
         RAW_DATA_DIR,
         audio_int16,
@@ -327,8 +392,8 @@ def _finalize_live_audio(
         location=location or "live_capture",
         noise_condition=noise_condition,
         notes="; ".join(note_parts),
+        extra_meta=extra_meta or None,
     )
-    audio_f32 = np.clip(audio_int16.astype(np.float32) / 32768.0, -1.0, 1.0)
     try:
         saved_label = str(wav_path.relative_to(ROOT))
     except ValueError:
@@ -339,7 +404,8 @@ def _finalize_live_audio(
     )
     full_flags = set(full_payload["result"]["flags"])
 
-    segments = split_drop_segments(audio_f32, SR) if auto_split_drops else [(0.0, audio_f32)]
+    should_split = auto_split_drops and drop_release_t_s is None
+    segments = split_drop_segments(audio_f32, SR) if should_split else [(0.0, audio_f32)]
     if len(segments) >= 2:
         drop_trials: list[dict] = []
         merged_events: list[dict] = []
@@ -383,7 +449,7 @@ def _finalize_live_audio(
     return full_payload
 
 
-@st.fragment(run_every=0.5)
+@st.fragment(run_every=0.25)
 def render_live_telemetry_fragment(
     manual_temp_c: float | None,
     true_depth_input: float,
@@ -394,7 +460,7 @@ def render_live_telemetry_fragment(
     auto_split_drops: bool = True,
     auto_add_multi: bool = True,
 ) -> None:
-    """Continuously poll the connected ESP32 buffer and handle Start/Stop live recording."""
+    """Continuously poll the connected ESP32 buffer and handle demo-safe Armed Drop Test."""
     stream: BasePacketStream | None = st.session_state.get("live_stream")
     if stream is None:
         return
@@ -406,7 +472,74 @@ def render_live_telemetry_fragment(
         return
 
     if snap.reconnecting:
-        st.warning(f"Wi-Fi signal interrupted on `{snap.port}` — attempting automatic reconnect…")
+        st.warning(
+            f"Wi-Fi signal interrupted on `{snap.port}` — attempting automatic reconnect… "
+            "Wait until Stream rate returns to ~16,000 Hz before dropping (or use USB Serial for zero Wi-Fi lag)."
+        )
+
+    acoustic_tap_mode = False
+
+    if snap.capture_active:
+        countdown_at = st.session_state.get("drop_countdown_at")
+        if countdown_at is not None and time.monotonic() >= float(countdown_at) and stream.release_time_s() is None:
+            stream.mark_release()
+            st.session_state.pop("drop_countdown_at", None)
+
+        captured_i16, release_sample = stream.capture_snapshot()
+        if acoustic_tap_mode and release_sample is None:
+            tap_pair = _tap_splash_detected_after_arm(captured_i16)
+            if tap_pair is not None:
+                tap_t_s, splash_t = tap_pair
+                recorded = stream.stop_capture()
+                st.session_state.pop("drop_countdown_at", None)
+                if recorded.size >= SR // 2:
+                    st.session_state["live_analysis_payload"] = _finalize_live_audio(
+                        recorded,
+                        snap.temp_c,
+                        manual_temp_c,
+                        true_depth_input,
+                        location,
+                        noise_condition,
+                        notes,
+                        transport=snap.transport,
+                        detector=detector,
+                        auto_split_drops=False,
+                        auto_add_multi=auto_add_multi,
+                        drop_release_t_s=tap_t_s,
+                        release_mode="acoustic_tap",
+                    )
+                    st.session_state["live_auto_stop_note"] = (
+                        f"Rim-tap detected at {tap_t_s:.2f} s → splash at {splash_t:.2f} s "
+                        f"(Δt = {(splash_t - tap_t_s) * 1000:.0f} ms)."
+                    )
+                    st.rerun(scope="app")
+
+        if release_sample is not None:
+            splash_t = _splash_detected_after_release(captured_i16, release_sample)
+            if splash_t is not None:
+                release_t_s = release_sample / SR
+                recorded = stream.stop_capture()
+                st.session_state.pop("drop_countdown_at", None)
+                if recorded.size >= SR // 2:
+                    st.session_state["live_analysis_payload"] = _finalize_live_audio(
+                        recorded,
+                        snap.temp_c,
+                        manual_temp_c,
+                        true_depth_input,
+                        location,
+                        noise_condition,
+                        notes,
+                        transport=snap.transport,
+                        detector=detector,
+                        auto_split_drops=False,
+                        auto_add_multi=auto_add_multi,
+                        drop_release_t_s=release_t_s,
+                    )
+                    st.session_state["live_auto_stop_note"] = (
+                        f"Splash peak detected at {splash_t:.2f} s "
+                        f"(Δt = {(splash_t - release_t_s) * 1000:.0f} ms from release)."
+                    )
+                    st.rerun(scope="app")
 
     captured = stream.take_capture()
     if captured is not None:
@@ -446,6 +579,8 @@ def render_live_telemetry_fragment(
     )
     c4.metric("Stream rate", rate_label, help="Expected audio rate from ESP32 INMP441 is ~16,000 Hz.")
 
+    peak_frac = float(np.clip(snap.peak / 32767.0, 0.0, 1.0))
+    st.progress(peak_frac, text=f"Live Audio Peak Indicator: {peak_frac:.0%} ({snap.peak} / 32767)")
     if snap.peak >= 32000:
         st.warning("Clipping detected on live input (peak >= 32000).")
 
@@ -456,99 +591,48 @@ def render_live_telemetry_fragment(
     )
 
     if snap.capture_active:
-        drop_prompt_at = float(st.session_state.get("drop_prompt_at", 0.0))
-        countdown_s = max(0, int(np.ceil(drop_prompt_at - time.monotonic())))
-        if countdown_s > 0:
+        release_t_s = stream.release_time_s()
+        countdown_at = st.session_state.get("drop_countdown_at")
+        if countdown_at is not None and release_t_s is None:
+            countdown_s = max(0, int(np.ceil(float(countdown_at) - time.monotonic())))
             prompt_title = f"GET READY — {countdown_s}"
-            prompt_detail = "The stone drop cue is coming up."
+            prompt_detail = "Hold stone still above opening. Timer starts automatically at DROP NOW!"
             prompt_color = "#165d72"
             prompt_bg = "#e8f6fb"
-        else:
-            prompt_title = "DROP NOW"
-            prompt_detail = "After the splash, wait several seconds for the echo, then click Stop & Analyze."
+        elif release_t_s is not None:
+            elapsed_drop = max(0.0, snap.capture_progress_s - release_t_s)
+            prompt_title = f"DROP TIMER RUNNING · {elapsed_drop:.2f} s"
+            prompt_detail = "Waiting for the splash spike on INMP441… Depth calculates automatically."
             prompt_color = "#8f1738"
             prompt_bg = "#fff0f3"
+        else:
+            prompt_title = "GET READY"
+            prompt_detail = "When the countdown reaches zero, drop the stone. The timer starts automatically and the splash is analyzed."
+            prompt_color = "#087f75"
+            prompt_bg = "#eaf7f2"
         st.markdown(
-            f"""<div style="text-align:center; padding:24px 16px; margin:10px 0 18px;
+            f"""<div style="text-align:center; padding:22px 16px; margin:10px 0 18px;
             border:3px solid {prompt_color}; border-radius:18px; background:{prompt_bg};">
-            <div style="font-size:clamp(2.6rem, 7vw, 5rem); line-height:1.05; font-weight:900;
-            letter-spacing:.04em; color:{prompt_color};">{prompt_title}</div>
-            <div style="font-size:1.15rem; margin-top:10px; color:#263746;">{prompt_detail}</div>
+            <div style="font-size:clamp(2.0rem, 5.5vw, 3.8rem); line-height:1.08; font-weight:900;
+            letter-spacing:.03em; color:{prompt_color};">{prompt_title}</div>
+            <div style="font-size:1.12rem; margin-top:10px; color:#263746;">{prompt_detail}</div>
             </div>""",
             unsafe_allow_html=True,
         )
-        st.caption(f"Recording in progress · {snap.capture_progress_s:.1f} s")
-        stop_col, cancel_col = st.columns(2)
-        with stop_col:
-            if st.button(
-                "⏹ Stop & Analyze",
-                type="primary",
-                key="stop_live_capture",
-                help="Saves the recording to data/raw/, splits drops if enabled, and estimates depth below.",
-            ):
-                recorded = stream.stop_capture()
-                st.session_state.pop("drop_prompt_at", None)
-                if recorded.size < SR // 2:
-                    st.warning("Recording was shorter than 0.5 s. Click Start Recording and wait around the drop.")
-                else:
-                    st.session_state["live_analysis_payload"] = _finalize_live_audio(
-                        recorded,
-                        snap.temp_c,
-                        manual_temp_c,
-                        true_depth_input,
-                        location,
-                        noise_condition,
-                        notes,
-                        transport=snap.transport,
-                        detector=detector,
-                        auto_split_drops=auto_split_drops,
-                        auto_add_multi=auto_add_multi,
-                    )
-                    st.rerun(scope="app")
-        with cancel_col:
-            if st.button("Cancel recording", key="cancel_live_capture"):
-                stream.cancel_capture()
-                st.session_state.pop("drop_prompt_at", None)
-                st.rerun()
+        st.caption(f"Armed buffer · {snap.capture_progress_s:.1f} s")
+        st.caption("The recording will stop and calculate the result when the splash is detected.")
     else:
-        act_left, act_right = st.columns(2)
-        with act_left:
-            if st.button(
-                "▶ Start Recording",
-                type="primary",
-                key="start_live_capture",
-                help="Start recording with no 10 s limit. Great for capturing 3–4 stone drops in one run.",
-            ):
-                stream.start_capture(None)
-                st.session_state["drop_prompt_at"] = time.monotonic() + 2.0
-                st.rerun()
-        with act_right:
-            can_snapshot = snap.buffered_s >= 3.0
-            snap_s = min(10.0, snap.buffered_s)
-            if st.button(
-                "Analyze Recent Buffer",
-                disabled=not can_snapshot,
-                key="snapshot_live_buffer",
-                help="Immediately analyzes the last ~10 seconds already in the live rolling buffer.",
-            ):
-                buffered = stream.snapshot_last(snap_s)
-                if buffered is not None:
-                    st.session_state["live_analysis_payload"] = _finalize_live_audio(
-                        buffered,
-                        snap.temp_c,
-                        manual_temp_c,
-                        true_depth_input,
-                        location,
-                        noise_condition,
-                        notes,
-                        transport=snap.transport,
-                        detector=detector,
-                        auto_split_drops=auto_split_drops,
-                        auto_add_multi=auto_add_multi,
-                    )
-                    st.rerun(scope="app")
-        if not can_snapshot:
-            st.caption(f"Rolling buffer filling ({snap.buffered_s:.1f} / 3.0 s minimum for quick snapshot)…")
+        st.info("Press the button once, wait for the 2 second countdown, then drop the stone when prompted.")
+        if st.button(
+            "🪨 Drop Stone · 2s Countdown",
+            type="primary",
+            key="start_live_capture",
+            disabled=snap.reconnecting,
+            help="Starts recording and a 2 second countdown. Drop the stone at zero; splash detection analyzes it automatically.",
+        ):
+            stream.start_capture(None)
+            st.session_state["drop_countdown_at"] = time.monotonic() + 2.0
+            st.rerun()
 
 
 def _render_wifi_controls(active_stream: BasePacketStream | None, is_connected: bool) -> None:
@@ -656,7 +740,7 @@ def render_live_esp32_source(detector: str = "threshold") -> dict | None:
     with st.container(border=True):
         st.markdown('<div class="section-label">Step 1 · Sensor Connection & Capture</div>', unsafe_allow_html=True)
         st.markdown("### Live ESP32 stream")
-        st.caption("Receive live INMP441 audio and DS18B20 temperature wirelessly over Wi-Fi (or via USB serial).")
+        st.caption("Bucket demo: live INMP441 audio and DS18B20 temperature. Capture a stone splash, then stop to calculate depth.")
 
         transport = st.radio(
             "Connection",
@@ -691,14 +775,13 @@ def render_live_esp32_source(detector: str = "threshold") -> dict | None:
             with s2:
                 true_depth_input = float(
                     st.number_input(
-                        "True depth (m, 0 = unknown)",
+                        "True depth (cm, 0 = unknown)",
                         min_value=0.0,
-                        max_value=300.0,
                         value=0.0,
-                        step=0.5,
+                        step=1.0,
                         key="live_true_depth",
                         help="Optional tape/rope ground-truth water depth for accuracy checking.",
-                    )
+                    ) / 100.0
                 )
                 notes = st.text_input("Notes (optional)", value="", key="live_notes")
             with s3:
@@ -777,7 +860,7 @@ def render_upload_source(detector: str = "threshold") -> dict | None:
                     key="upload_source",
                     help="Choose synthetic if this WAV was generated for testing.",
                 )
-        st.caption("For best results, use a clear recording near 16 kHz. The app detects the splash and returning echo.")
+        st.caption("Use a clear 16 kHz recording. The app can estimate from an echo or from a marked release and detected splash.")
 
     if audio_file is None:
         st.info("Upload a WAV recording to see your analysis here. You can add its metadata JSON if available.")
@@ -951,6 +1034,13 @@ def _render_recording_health(audio: np.ndarray, flags: list[str]) -> None:
             st.success("No capture or detector warnings for this recording.")
 
 
+def format_depth_m(depth_m: float | None) -> str:
+    """Show shallow bucket-scale depths in centimeters and >= 1.0 m depths in meters."""
+    if depth_m is None:
+        return "No estimate"
+    return f"{depth_m * 100:.1f} cm" if depth_m < 1.0 else f"{depth_m:.2f} m"
+
+
 def render_analysis_result(payload: dict) -> None:
     """Render estimated depth, delay, audio playback, waveform, used events, and diagnostics."""
     audio = np.asarray(payload["audio"], dtype=np.float32)
@@ -972,28 +1062,47 @@ def render_analysis_result(payload: dict) -> None:
 
     _render_recording_health(audio, result.get("flags", []))
 
-    a, b, c, d = st.columns(4)
+    auto_note = st.session_state.pop("live_auto_stop_note", None)
+    if auto_note:
+        st.success(auto_note)
+
+    temp_val = meta.get("temp_c")
+    temp_display = f"{float(temp_val):.1f} °C" if temp_val is not None else "20.0 °C (default)"
+    freefall_time_s = diagnostics.get("depth_inputs", {}).get("freefall_time_s")
+    if result.get("method") == "freefall" and freefall_time_s is not None:
+        delay_label = "⏱️ Free-fall ToF"
+        delay_display = f"{float(freefall_time_s) * 1000:.1f} ms"
+        delay_help = "Time from release trigger to splash peak; solved via Δt = sqrt(2d/g) + d/c."
+    else:
+        delay_label = "⏱️ Echo delay"
+        delay_display = f"{result['delay_s'] * 1000:.1f} ms" if result["delay_s"] is not None else "—"
+        delay_help = "Round-trip delay between the splash and its returning water-surface echo."
+
+    a, b, c, d, e = st.columns(5)
     a.metric(
         "📏 Estimated depth",
-        f"{result['depth_m']:.2f} m" if result["depth_m"] is not None else "No estimate",
-        help="Water depth computed from d = c × Δt / 2 when a valid echo (3–120 m) is confirmed.",
+        format_depth_m(result["depth_m"]),
+        help="Depth uses splash-to-echo delay when available, or armed release-to-splash free-fall timing (>= 175 ms). Minimum depth is 15 cm with no upper limit.",
     )
     b.metric(
-        "⏱️ Echo delay",
-        f"{result['delay_s'] * 1000:.1f} ms" if result["delay_s"] is not None else "—",
-        help="Refined round-trip gap Δt between the splash and its first returning echo.",
+        "🌡️ Water temperature",
+        temp_display,
+        help="DS18B20 temperature used for speed of sound c = 331.3 + 0.606 × T.",
     )
-    c.metric(
+    c.metric(delay_label, delay_display, help=delay_help)
+    d.metric(
         "🎯 Confidence",
         f"{result['confidence']:.0%}",
         help="Combined score from correlation quality, repeated echo spacing, SNR, and detector agreement.",
     )
-    d.metric(
+    e.metric(
         "🔊 Echoes found",
         result["echo_count"],
         help="Number of validated echoes consistent with k × Δt spacing.",
     )
 
+    if result.get("method") == "freefall":
+        st.info("Depth computed from armed release-to-splash time of flight (Δt = √(2d/g) + d/c).")
     if result["flags"]:
         st.warning("Flags: " + " · ".join(flag.replace("_", " ").title() for flag in result["flags"]))
     if diagnostics.get("failure_reason"):
@@ -1064,12 +1173,20 @@ def render_multi_test_section(target_trials: int = 4) -> None:
     m1, m2, m3, m4 = st.columns(4)
     m1.metric(
         "Consensus depth",
-        f"{agg['consensus_depth_m']:.2f} m" if agg["consensus_depth_m"] is not None else "No estimate",
+        format_depth_m(agg["consensus_depth_m"]),
         help="Median depth across agreeing drops.",
     )
     m2.metric(
-        "Mean ± Std",
-        f"{agg['mean_depth_m']:.2f} ± {agg['std_depth_m']:.2f} m" if agg["mean_depth_m"] is not None else "—",
+        "Mean and spread",
+        (
+            f"{agg['mean_depth_m'] * 100:.1f} cm, spread {agg['std_depth_m'] * 100:.1f} cm"
+            if agg["mean_depth_m"] is not None and agg["mean_depth_m"] < 1.0
+            else (
+                f"{agg['mean_depth_m']:.2f} m, spread {agg['std_depth_m']:.2f} m"
+                if agg["mean_depth_m"] is not None
+                else "--"
+            )
+        ),
         help="Average and standard deviation across valid drops.",
     )
     m3.metric(
@@ -1098,7 +1215,7 @@ def render_multi_test_section(target_trials: int = 4) -> None:
             {
                 "Drop": idx,
                 "Recording": t["label"],
-                "Depth (m)": round(res["depth_m"], 2) if res["depth_m"] is not None else None,
+                "Depth": format_depth_m(res["depth_m"]),
                 "Delay (ms)": round(res["delay_s"] * 1000, 1) if res["delay_s"] is not None else None,
                 "Confidence": f"{res['confidence']:.0%}",
                 "Echoes": res["echo_count"],
@@ -1120,8 +1237,8 @@ def render_multi_test_section(target_trials: int = 4) -> None:
 
 def render_analyze_page() -> None:
     show_header(
-        "Borewell depth analysis",
-        "Estimate water depth from the splash and returning echo in a recording.",
+        "AcoustiWell · Depth analysis",
+        "Estimate water depth from a stone splash and returning echo (15 cm+, no max limit) or armed free-fall time of flight.",
         "Borewell acoustics / analysis workspace",
     )
     with st.container(border=True):
@@ -1146,7 +1263,7 @@ def render_analyze_page() -> None:
                     detector_options,
                     horizontal=True,
                     key="analyze_detector_choice",
-                    help="Threshold is the standard method. ML is available when a trained model is present.",
+                    help="Threshold is the standard DSP method. ML uses the trained RandomForest detector.",
                 )
     _render_guide_cards(
         [
@@ -1329,7 +1446,7 @@ def main() -> None:
             unsafe_allow_html=True,
         )
         st.divider()
-        st.caption("Synthetic & field acoustic dashboard · Echo-based (3–120 m)")
+        st.caption("Minimum depth 15 cm · No max limit · Echo + Armed Free-Fall")
     if page == "Analyze":
         render_analyze_page()
     elif page == "Compare":

@@ -1,0 +1,11 @@
+{
+  "id": "rec_0003",
+  "wav": "rec_0003.wav",
+  "sample_rate": 16000,
+  "temp_c": 22.874025699543786,
+  "true_depth_m": null,
+  "location": "gusty_wind_well_1",
+  "noise_condition": "quiet",
+  "source": "synthetic",
+  "notes": "bucket_splash_demo_v2; three echoes; faint disturbance; source=rec_0001"
+}

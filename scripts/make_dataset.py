@@ -14,15 +14,17 @@ from borewell.synthetic import (AMBIGUOUS_ECHO_SNR_DB, NOISE_TYPES, depth_band, 
 
 
 def draw_params(i: int, rng: np.random.Generator) -> tuple[dict, list[str]]:
-    """Parameters for recording i: noise cycles, the rest is random but seeded."""
+    """Parameters for recording i: dense 0.15-2.0 m shallow points plus 2.0-100.0 m bore points."""
     tags: list[str] = []
     r = rng.random()
-    if r < 0.2:
-        depth, _ = rng.uniform(5, 10), tags.append("shallow")
-    elif r < 0.4:
-        depth, _ = rng.uniform(100, 120), tags.append("deep")
+    if r < 0.35:
+        depth, _ = rng.uniform(0.15, 2.0), tags.append("bucket_shallow")
+    elif r < 0.50:
+        depth, _ = rng.uniform(2.0, 10.0), tags.append("shallow")
+    elif r < 0.70:
+        depth = rng.uniform(10.0, 35.0)
     else:
-        depth = rng.uniform(10, 100)
+        depth = rng.uniform(35.0, 100.0)
     # per-bounce attenuation: half nominal (0.3-0.6), half weak (log-uniform 0.05-0.3)
     atten = float(rng.uniform(0.3, 0.6)) if rng.random() < 0.5 else float(np.exp(rng.uniform(np.log(0.05), np.log(0.3))))
     kw: dict = {"echo_atten": atten}

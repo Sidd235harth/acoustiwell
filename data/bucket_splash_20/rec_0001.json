@@ -1,0 +1,12 @@
+{
+  "id": "rec_0001",
+  "wav": "rec_0001.wav",
+  "sample_rate": 16000,
+  "temp_c": 22.20730630151365,
+  "true_depth_m": 49.084,
+  "location": "bucket_demo_1",
+  "noise_condition": "traffic",
+  "source": "synthetic",
+  "notes": "bucket_splash_20; max three echoes; faint disturbance; source=rec_0001",
+  "source_group": "splash_source_rec_0001"
+}

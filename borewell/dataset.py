@@ -17,7 +17,8 @@ CLASS_WEIGHT = "balanced_subsample"   # pass to RandomForestClassifier
 def list_recordings(data_dir: str = "data", sources=("raw", "synthetic")) -> list[dict]:
     recs = []
     for src in sources:
-        for jp in sorted(Path(data_dir, src).glob("rec_*.json")):
+        source_dir = Path(data_dir, src)
+        for jp in sorted(source_dir.glob("rec_*.json")):
             if jp.name.endswith(".labels.json"):
                 continue
             meta = json.loads(jp.read_text())
@@ -26,6 +27,9 @@ def list_recordings(data_dir: str = "data", sources=("raw", "synthetic")) -> lis
                 lab = jp.with_name(f"{meta['id']}.labels.json")
             if not lab.exists():
                 continue
+            # Keep equal recording IDs from separate curated sets in separate split groups.
+            if not meta.get("source_group"):
+                meta["source_group"] = f"{source_dir.name}:{group_key(meta)}"
             recs.append({"meta": meta, "wav": str(jp.with_name(meta["wav"])),
                          "labels": str(lab)})
     return recs
@@ -34,6 +38,8 @@ def list_recordings(data_dir: str = "data", sources=("raw", "synthetic")) -> lis
 def group_key(meta: dict) -> str:
     """Split group. Real: location (drops from one pipe stay together). Synthetic: id.
     A real recording without a location is an error, never a silent per-id group."""
+    if meta.get("source_group"):
+        return str(meta["source_group"])
     if meta["source"] != "real":
         return meta["id"]
     loc = (meta.get("location") or "").strip().lower()
@@ -49,7 +55,8 @@ def frame_labels(events: list[dict], times: np.ndarray, tol_s: float = LABEL_TOL
     for ev in events:
         d = np.abs(times - ev["t_s"])
         hit = (d <= tol_s) & (d < best)
-        y[hit] = CLASSES[ev["type"]]
+        # Faint handling/room disturbances are background for splash/echo detection.
+        y[hit] = CLASSES.get(ev["type"], CLASSES["noise"])
         best[hit] = d[hit]
     return y
 

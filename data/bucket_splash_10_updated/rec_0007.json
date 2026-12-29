@@ -1,0 +1,11 @@
+{
+  "id": "rec_0007",
+  "wav": "rec_0007.wav",
+  "sample_rate": 16000,
+  "temp_c": 23.775374244083935,
+  "true_depth_m": null,
+  "location": "pump_house_well_2",
+  "noise_condition": "pump",
+  "source": "synthetic",
+  "notes": "bucket_splash_demo_v2; three echoes; faint disturbance; source=rec_0001"
+}

@@ -203,6 +203,73 @@ def make_recording_full(depth_m: float, temp_c: float, snr_db: float, noise: str
     return audio, meta, {"events": events}
 
 
+def make_recording_with_splash(depth_m: float, temp_c: float, snr_db: float, noise: str,
+                               splash_wave: np.ndarray, sr: int = 16000, seed: int = 0,
+                               *, echo_atten: float = 0.5, max_echoes: int = 3,
+                               disturbance: bool = True) -> tuple[np.ndarray, dict, dict]:
+    """Synthesize one recording using a supplied waveform for its splash and echoes."""
+    if noise not in NOISE_TYPES:
+        raise ValueError(f"noise must be one of {NOISE_TYPES}")
+    splash = np.asarray(splash_wave, dtype=np.float64).reshape(-1)
+    if splash.size < 32 or not np.all(np.isfinite(splash)):
+        raise ValueError("splash_wave must contain at least 32 finite samples")
+    peak = float(np.max(np.abs(splash)))
+    if peak <= 0.0:
+        raise ValueError("splash_wave must not be silent")
+    if max_echoes < 0:
+        raise ValueError("max_echoes must be non-negative")
+    splash = splash / peak
+
+    rng = np.random.default_rng(seed)
+    n = int(DURATION_S * sr)
+    t_splash = float(rng.uniform(1.0, 5.0))
+    dt = 2.0 * depth_m / _c(temp_c)
+    clean = np.zeros(n)
+    _place(clean, splash, t_splash, sr, 1.0)
+    events = [{"type": "splash", "t_s": round(t_splash, 6)}]
+    echo_power: list[float] = []
+    amp = 1.0
+    win = int(SNR_WINDOW_S * sr)
+    for k in range(1, max_echoes + 1):
+        t_echo = t_splash + k * dt
+        amp *= echo_atten * float(rng.uniform(0.8, 1.2))
+        if amp < SYNTH_MIN_AMP or t_echo >= DURATION_S - 0.05:
+            break
+        wave = _echo_wave(splash, sr, k, rng)
+        _place(clean, wave, t_echo, sr, amp)
+        events.append({"type": "echo", "t_s": round(t_echo, 6)})
+        echo_power.append(amp ** 2 * float(np.sum(wave[:win] ** 2)) / win)
+
+    i_splash = int(t_splash * sr)
+    power = float(np.mean(clean[i_splash:i_splash + win] ** 2))
+    scale = np.sqrt(power / 10 ** (snr_db / 10))
+    for event, event_power in zip(events[1:], echo_power):
+        event["echo_snr_db"] = round(float(10 * np.log10(event_power / scale ** 2)), 1)
+    background = scale * _noise(noise, n, sr, rng)
+    disturbance_event = None
+    if disturbance:
+        # A short, quiet handling/room bump, well separated from the splash sequence.
+        t_disturbance = float(rng.uniform(0.35, max(0.36, t_splash - 0.45)))
+        count = max(16, int(0.018 * sr))
+        bump = _filt(rng.standard_normal(count), sr, "band", [180.0, 1800.0])
+        bump *= np.sin(np.linspace(0.0, np.pi, count))
+        bump /= np.max(np.abs(bump)) + 1e-12
+        _place(background, bump, t_disturbance, sr, scale * 1.8)
+        disturbance_event = {"type": "disturbance", "t_s": round(t_disturbance, 6), "level": "faint"}
+    mix = clean + background
+    audio = (mix * (0.9 / np.max(np.abs(mix)))).astype(np.float32)
+    notes = f"snr_db={snr_db:.1f}; noise={noise}; seed={seed}; echo_atten={echo_atten:.2f}; splash_source=user_provided_sample"
+    if len(events) > 1:
+        notes += f"; echo1_snr_db={events[1]['echo_snr_db']}"
+    meta = {"id": f"rec_{seed:04d}", "wav": f"rec_{seed:04d}.wav", "sample_rate": sr,
+            "temp_c": float(temp_c), "true_depth_m": round(float(depth_m), 3),
+            "location": "synthetic", "noise_condition": NOISE_CONDITION[noise],
+            "source": "synthetic", "notes": notes}
+    if disturbance_event is not None:
+        events.append(disturbance_event)
+    return audio, meta, {"events": events}
+
+
 def make_recording(depth_m: float, temp_c: float, snr_db: float, noise: str = "white",
                    sr: int = 16000, seed: int = 0, **kwargs) -> tuple[np.ndarray, dict]:
     """Contract signature. Extra keyword-only options: echo_atten, no_echo, false_events."""
